@@ -9,6 +9,7 @@ feature line; subsequent versions on that line are for bug fixes only.
 - Keep the homescreen responsive while Kyty starts and runs on the desktop.
 - Make homescreen unloading configurable. The standalone Gamescope session
   still unloads the menu by default. Use `--keep-menu` or `--offload-menu` to override.
+- Build both AppImages in a pinned, prebuilt Ubuntu 24.04 environment.
 
 ## 2026.12.0a3
 

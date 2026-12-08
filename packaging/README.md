@@ -53,11 +53,44 @@ omit it for an FFmpeg-only build.
   Install with `sudo pacman -U ./cattree-*.pkg.tar.zst`. CI imports the
   signed [Arch Linux ARM root filesystem](https://archlinuxarm.org/platforms/armv8/generic)
   on a native AArch64 runner; it does not reuse an x86-64 Arch image.
-- **AppImage:** on native Ubuntu 24.04 x86-64 or AArch64, install the build dependencies listed
-  in [the workflow](../.github/workflows/packages.yml). Unpack the vendored
-  archive and run `sh packaging/appimage/build.sh /path/to/artifacts`. It
-  builds and statically links SDL3, pins the packaging tools, and smoke-tests
-  the AppImage without requiring FUSE.
+- **AppImage:** on native Ubuntu 24.04 x86-64 or AArch64, install the
+  build dependencies listed in [the builder Dockerfile](appimage/builder/Dockerfile).
+  Unpack the vendored archive and run `sh packaging/appimage/build.sh /path/to/artifacts`.
+  It statically links SDL3, verifies the pinned upstream tools, and smoke-tests
+  the result without FUSE. This local path does not require a GHCR account.
+  By default it fetches the pinned tools as needed; set
+  `CATTREE_APPIMAGE_TOOLS_DIR` to a directory populated by
+  `sh packaging/appimage/tools.sh fetch /path/to/tools` for an offline build.
+
+## Prebuilt AppImage builder in CI
+
+The one-time **Provision AppImage builder** workflow builds Ubuntu 24.04
+containers on native amd64 and arm64 hosts. The image pins the base index,
+Rust 1.98.1 binaries and AppImage tool/runtime checksums. It installs the
+native compiler and SDL development libraries when provisioning the image,
+not on every release. The finished CatTree application remains a separate
+artifact. Neither the CatTree source nor release credentials enter the
+builder image.
+
+1. To bootstrap before this workflow exists on the default branch, push the
+   `build/appimage-builder` branch with changes to the builder inputs. After
+   merge, run **Provision AppImage builder** manually when dependencies need
+   a refresh.
+2. The workflow writes an image digest to its summary after checking both
+   architecture manifests. The image is linked to this repository via its
+   OCI source label; leave GHCR visibility private and make sure this
+   repository has Actions read access to the package.
+3. Set the checked-in `packaging/appimage/builder/index.digest` to the
+   validated **index** `sha256:…` from the workflow, not an architecture
+   digest and not a mutable tag. Run the ordinary CI package preflight on
+   the branch before merging or tagging. Pinning the previous index again
+   rolls back a builder refresh.
+
+AppImage package jobs run the digest-pinned image natively and offline,
+then repeat the headless smoke on the clean Ubuntu runner before uploading
+and verifying the same files as before. Missing/invalid builder
+pins fail rather than silently rebuilding dependencies or pulling a mutable
+tag. This change does not alter distro package jobs or ordinary app packaging.
 
 ## Graphical login smoke test
 

@@ -46,6 +46,9 @@ jobs:
           python3 packaging/test-launch-headless.py target/debug/cattree
   packages:
     if: github.event_name == 'workflow_dispatch' && inputs.packages
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/packages.yml
     with:
       alpha: ${{ inputs.alpha }}
