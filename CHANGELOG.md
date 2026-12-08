@@ -3,7 +3,7 @@
 Versions use `YEAR.MONTH.PATCH`. The `.0` release starts a monthly
 feature line; subsequent versions on that line are for bug fixes only.
 
-## Unreleased
+## 2026.12.0a2
 
 - Load embedded ZAR titles and cover art for visible games, and read DDS covers.
 - Fit the backdrop and footer to resized windows without stretching the tiles.
