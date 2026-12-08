@@ -3,18 +3,17 @@
 Versions use `YEAR.MONTH.PATCH`. The `.0` release starts a monthly
 feature line; subsequent versions on that line are for bug fixes only.
 
-## 2026.12.0-alpha.2
+## 2026.12.0a1
 
-- Keep the vendored Rust files intact during Debian package cleanup.
-
-## 2026.12.0-alpha.1 (build only, not published)
-
-- Qt-free Linux homescreen for KytyPS5-Native, navigable by controller,
-  keyboard or mouse.
+- Qt-free Linux homescreen for KytyPS5-Native, with menu navigation by
+  controller, keyboard or mouse.
+- Controller hotplug, controller-specific prompts, and battery status
+  and charge level when reported by the controller.
+- In-app remapping for keyboard, mouse and controller.
 - Folder and archive library, selected-game backgrounds and music, and
   local trophy counts.
 - Read-only Kyty settings import, per-game Options and version-matched
-  local cheat switches, with Play Once and Reset.
-- Native ATRAC9 decoding in release builds, with optional FFmpeg fallback.
-- AppImage and Debian, Fedora and Arch packaging. Distro packages add a
-  standalone Gamescope login session.
+  local cheats, with Play Once and Reset.
+- Native ATRAC9 decoding, with optional FFmpeg fallback.
+- Debian 13, Fedora 45, Arch and AppImage builds for amd64 and arm64.
+  Distro packages add a standalone Gamescope login session.

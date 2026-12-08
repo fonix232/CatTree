@@ -1,6 +1,6 @@
 # Screenshot credits
 
-These are captures of CatTree's library and Options panel, with a staged
+These are captures of CatTree’s library, Game Options and Input Settings with a staged
 library of real PS5 homebrew titles. The example library root is `/games`.
 The capture used title metadata and artwork only; no games were run. The
 images do not establish Kyty compatibility.
@@ -12,6 +12,6 @@ images do not establish Kyty compatibility.
 | `/games/PPSA69421` | [SuperTuxKart for PS5](https://github.com/Marice/stk-ps5) | [SuperTuxKart in-race (2018)](https://commons.wikimedia.org/wiki/File:SuperTuxKart_in-race_(2018).png) by QwertyChouskie, cropped and resized as cover art and backdrop. |
 
 The source images on Wikimedia Commons and the composed
-`home.webp` and `options.webp` are available under
+`home.webp`, `options.webp` and `input-settings.webp` are available under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 This applies to the documentation images, not to the CatTree software.

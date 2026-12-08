@@ -10,15 +10,17 @@ while a game runs and returns to the same game afterward. No Qt required.
 
 ## Install
 
-Get the Linux x86-64 alpha build for your system from [Releases](https://github.com/fonix232/CatTree/releases). There is no stable release yet.
-Install KytyPS5-Native separately.
+Get the Linux alpha build for your distro and architecture (`amd64` or
+`arm64`) from [Releases](https://github.com/fonix232/CatTree/releases). There
+is no stable release yet. Install a compatible KytyPS5-Native runner
+separately; CatTree’s arm64 builds do not include an emulator.
 
 | Build | Install and run |
 | --- | --- |
-| AppImage | `chmod +x CatTree-*.AppImage`, then run the AppImage from your desktop. |
-| Debian 13 | `sudo apt install ./cattree_*.deb` |
-| Fedora | `sudo dnf install ./cattree-*.rpm` |
-| Arch / CachyOS | `sudo pacman -U ./cattree-*.pkg.tar.zst` |
+| AppImage | `chmod +x cattree-*.AppImage`, then run the AppImage from your desktop. |
+| Debian 13 | `sudo apt install ./cattree-*.deb` |
+| Fedora 45 | `sudo dnf install ./cattree-*.rpm` |
+| Arch / CachyOS (amd64), Arch Linux ARM (arm64) | `sudo pacman -U ./cattree-*.pkg.tar.zst` |
 
 Run `cattree` from your desktop, or select **CatTree** at the login screen
 with a distro package to start a standalone session. The login session
@@ -44,6 +46,8 @@ Back returns to the entry you opened.
   CatTree only. While playing, the PS button still belongs to Kyty.
 
 ![Per-game Options panel](docs/screenshots/options.webp)
+
+[View Input Settings](docs/screenshots/input-settings.webp)
 
 [Configuration and design](DESIGN.md) · [Architecture](ARCHITECTURE.md) ·
 [Packaging](packaging/README.md) · [Screenshot credits](docs/screenshots/README.md)
