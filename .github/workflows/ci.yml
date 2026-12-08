@@ -25,7 +25,7 @@ jobs:
           printf '%s\n' 'deb http://deb.debian.org/debian trixie-backports main' \
             > /etc/apt/sources.list.d/trixie-backports.list
           apt-get update
-          apt-get install -y --no-install-recommends build-essential libsdl3-dev pkgconf desktop-file-utils python3 git
+          apt-get install -y --no-install-recommends build-essential ca-certificates libsdl3-dev pkgconf desktop-file-utils python3 git
           apt-get install -y --no-install-recommends -t trixie-backports cargo rustc rustfmt rust-clippy
       - name: Check workspace
         run: |
