@@ -3,7 +3,11 @@
 Versions use `YEAR.MONTH.PATCH`. The `.0` release starts a monthly
 feature line; subsequent versions on that line are for bug fixes only.
 
-## 2026.12.0-alpha.1
+## 2026.12.0-alpha.2
+
+- Keep the vendored Rust files intact during Debian package cleanup.
+
+## 2026.12.0-alpha.1 (build only, not published)
 
 - Qt-free Linux homescreen for KytyPS5-Native, navigable by controller,
   keyboard or mouse.
