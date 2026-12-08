@@ -40,6 +40,7 @@ pub struct Config {
     pub title_music: bool,
     pub title_music_volume: u8,
     pub options_dir: PathBuf,
+    pub offload_menu: Option<bool>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -60,6 +61,7 @@ impl Default for Config {
             kyty_launcher_dir: None,
             title_music: true,
             title_music_volume: 30,
+            offload_menu: None,
             options_dir: xdg("XDG_CONFIG_HOME", ".config").join("cattree/games"),
         }
     }

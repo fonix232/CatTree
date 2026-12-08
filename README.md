@@ -3,8 +3,8 @@
 CatTree is a controller-first Linux homescreen for an existing
 KytyPS5-Native installation. It scans unpacked games and `.zar` archives,
 shows title artwork, music and local trophies, and lets you edit launch
-settings and version-matched local mods and cheats. It closes the homescreen
-while a game runs and returns to the same game afterward. No Qt required.
+settings and version-matched local mods and cheats. It brings you back to
+the homescreen after a game. No Qt required.
 
 ![CatTree library with SuperTuxKart selected](docs/screenshots/home.webp)
 
@@ -28,6 +28,15 @@ Run `cattree` from your desktop, or select **CatTree** at the login screen
 with a distro package to start a standalone session. The login session
 needs Gamescope and XWayland installed; on Debian 13, Gamescope is in
 trixie-backports **contrib**. The AppImage does not install a login entry.
+
+On a regular desktop, CatTree keeps its window open while Kyty runs.
+Use your desktop’s window switcher to return to it; another game can only
+start after the current one exits. The packaged Gamescope session normally
+unloads the homescreen while the game runs and brings it back afterward.
+Set `"offload_menu": false` in CatTree’s configuration to keep it resident
+in Gamescope; its window is still hidden until the game exits. Set it to
+`true` to unload on either mode, or `null` for automatic behavior.
+For one launch, use `--keep-menu` or `--offload-menu`.
 
 ## Play
 

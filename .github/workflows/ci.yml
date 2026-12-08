@@ -43,6 +43,7 @@ jobs:
           sh packaging/check-install.sh
           sh packaging/session/check.sh
           sh packaging/smoke.sh target/debug/cattree
+          python3 packaging/test-launch-headless.py target/debug/cattree
   packages:
     if: github.event_name == 'workflow_dispatch' && inputs.packages
     uses: ./.github/workflows/packages.yml

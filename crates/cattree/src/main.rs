@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod bindings;
 mod controllers;
+mod game_session;
 mod input_settings;
 mod ui;
 
@@ -35,6 +36,7 @@ struct Opts {
     frame: Option<PathBuf>,
     select: Option<PathBuf>,
     status: String,
+    offload: Option<bool>,
 }
 fn run() -> Result<()> {
     let mut opts = Opts::default();
@@ -49,6 +51,8 @@ fn run() -> Result<()> {
                 ))
             }
             Some("--fullscreen") => opts.fullscreen = true,
+            Some("--offload-menu") => opts.offload = Some(true),
+            Some("--keep-menu") => opts.offload = Some(false),
             Some("--ui-worker") => opts.child = true,
             Some("--frame") => {
                 opts.frame = Some(
@@ -77,7 +81,7 @@ fn run() -> Result<()> {
             }
             Some("-h" | "--help") => {
                 println!(
-                    "Usage: cattree [--demo] [--fullscreen]\n       cattree --demo --frame preview.bmp\n       cattree --show-launch-args GAME"
+                    "Usage: cattree [--demo] [--fullscreen] [--offload-menu | --keep-menu]\n       cattree --demo --frame preview.bmp\n       cattree --show-launch-args GAME"
                 );
                 return Ok(());
             }
@@ -106,6 +110,24 @@ fn run() -> Result<()> {
         );
         return Ok(());
     }
+    let standalone_gamescope =
+        env::var_os("CATTREE_STANDALONE_GAMESCOPE").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let offload = opts
+        .offload
+        .or(cfg.offload_menu)
+        .unwrap_or(standalone_gamescope);
+    if !opts.child && opts.frame.is_none() && !offload {
+        ui::run(
+            &cfg,
+            opts.demo,
+            opts.select.as_deref(),
+            &opts.status,
+            None,
+            opts.fullscreen,
+            Some(game_session::Resident::new(standalone_gamescope)),
+        )?;
+        return Ok(());
+    }
     if opts.child || opts.frame.is_some() {
         let selected = ui::run(
             &cfg,
@@ -114,6 +136,7 @@ fn run() -> Result<()> {
             &opts.status,
             opts.frame.as_deref(),
             opts.fullscreen,
+            None,
         )?;
         if let Some(launch) = selected {
             let mut out = io::stdout().lock();
@@ -125,11 +148,7 @@ fn run() -> Result<()> {
     supervise(&cfg, opts, env::current_exe()?.as_path())
 }
 fn launch_game(cfg: &Config, launch: &Launch) -> String {
-    match library::command(cfg, launch).and_then(library::PreparedLaunch::run) {
-        Ok(status) if status.success() => String::new(),
-        Ok(status) => format!("Kyty runner exited with {status}. Check its log."),
-        Err(e) => format!("Could not start Kyty: {e}"),
-    }
+    game_session::summary(library::command(cfg, launch).and_then(library::PreparedLaunch::run))
 }
 fn supervise(cfg: &Config, mut opts: Opts, executable: &Path) -> Result<()> {
     loop {

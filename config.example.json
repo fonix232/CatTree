@@ -3,6 +3,7 @@
   "runner": "/usr/bin/kytyps5-run",
   "emulator": "/usr/lib/kytyps5-native/kyty_emulator",
   "launch_mode": "packaged_launcher",
+  "offload_menu": null,
   "screen": [3440, 1440],
   "user_id": 1000,
   "import_kyty_settings": true,

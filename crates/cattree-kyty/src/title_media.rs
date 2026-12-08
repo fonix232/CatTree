@@ -38,6 +38,13 @@ pub struct Job {
 }
 
 impl Job {
+    /// Stop publishing title media without waiting for local I/O or decoding.
+    /// The worker still owns and reaps any decoder child during cancellation.
+    pub fn cancel_async(mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        drop(self.thread.take());
+    }
+
     pub fn start(game: PathBuf, emulator: PathBuf, music: bool) -> Self {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();

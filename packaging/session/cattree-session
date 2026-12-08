@@ -30,4 +30,4 @@ if [ -n "${CATTREE_SESSION_SIZE:-}" ]; then
     set -- "$@" -w "$width" -h "$height"
 fi
 
-exec gamescope "$@" -- env SDL_VIDEODRIVER=x11 cattree --fullscreen
+exec gamescope "$@" -- env SDL_VIDEODRIVER=x11 SDL_VIDEO_DRIVER=x11 CATTREE_STANDALONE_GAMESCOPE=1 cattree --fullscreen

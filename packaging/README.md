@@ -14,6 +14,11 @@ on Debian 13, Gamescope is in the official trixie-backports **contrib**
 component. A display manager honoring `TryExec` hides the entry if Gamescope
 is absent. CatTree does not change greeter defaults, start services, or
 configure autologin. Choose **CatTree** from the session picker when ready.
+The login entry marks standalone Gamescope mode so CatTree can hand off
+fullscreen to Kyty. The default is to unload the menu here but keep it
+open on a normal desktop. Set `"offload_menu": false` in
+`~/.config/cattree/config.json` to retain it in both modes (it will be
+hidden during play in the standalone session).
 
 The default output mode is Gamescope's detected monitor mode.
 `CATTREE_SESSION_SIZE=3440x1440` is an optional override;

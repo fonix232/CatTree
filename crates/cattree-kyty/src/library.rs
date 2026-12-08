@@ -340,6 +340,15 @@ pub fn options_view(
     Ok((overrides, view))
 }
 
+pub struct RunningLaunch {
+    child: std::process::Child,
+    _patch: Option<game_options::TemporaryPatch>,
+}
+impl RunningLaunch {
+    pub fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+}
 pub struct PreparedLaunch {
     command: Command,
     _patch: Option<game_options::TemporaryPatch>,
@@ -347,6 +356,12 @@ pub struct PreparedLaunch {
 impl PreparedLaunch {
     pub fn args(&self) -> impl Iterator<Item = &std::ffi::OsStr> {
         self.command.get_args()
+    }
+    pub fn spawn(mut self) -> io::Result<RunningLaunch> {
+        Ok(RunningLaunch {
+            child: self.command.spawn()?,
+            _patch: self._patch,
+        })
     }
     pub fn run(mut self) -> io::Result<std::process::ExitStatus> {
         self.command.status()
@@ -781,7 +796,7 @@ mod options_tests {
             .nth(1)
             .unwrap();
         assert!(!Path::new(preview).exists());
-        let command = command(&cfg, &launch).unwrap();
+        let mut command = command(&cfg, &launch).unwrap();
         let argv: Vec<_> = command.args().map(std::ffi::OsStr::to_owned).collect();
         let generated =
             Path::new(&argv[argv.iter().position(|v| v == "--game-patch").unwrap() + 1]);
@@ -795,7 +810,29 @@ mod options_tests {
         assert_eq!(applied["mods"][0]["enabled"], false);
         assert_eq!(applied["mods"][1]["enabled"], true);
         assert_eq!(fs::read_to_string(&patch).unwrap(), original);
-        drop(command);
+        // The resident menu returns from spawn() immediately. The patch must
+        // still be there when a slower runner eventually opens it.
+        command.command = std::process::Command::new("sh");
+        command
+            .command
+            .args([
+                "-c",
+                "sleep 0.1; test -s \"$1\" || exit 9; exit 7",
+                "patch-fixture",
+            ])
+            .arg(generated);
+        let mut running = command.spawn().unwrap();
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(exit) = running.try_wait().unwrap() {
+                assert_eq!(exit.code(), Some(7));
+                break;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(4));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(generated.is_file());
+        drop(running);
         assert!(!generated.exists());
 
         assert_eq!(

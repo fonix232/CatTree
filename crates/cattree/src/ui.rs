@@ -2,6 +2,7 @@
 use crate::{
     bindings::{Action, Bindings, Device, Input},
     controllers::{BatteryState, ControllerStatus, Controllers},
+    game_session::{self, Resident},
     input_settings::{self, DEVICES, InputSettings},
 };
 mod hud;
@@ -658,6 +659,7 @@ pub fn run(
     status: &str,
     frame: Option<&Path>,
     fullscreen: bool,
+    mut resident: Option<Resident>,
 ) -> Result<Option<Launch>> {
     let sdl = sdl3::init()?;
     let video = sdl.video()?;
@@ -710,7 +712,73 @@ pub fn run(
     let mut hero: Option<Texture<'_>> = None;
     let mut audio: Option<AudioStreamOwner> = None;
     let mut play_music = cfg.title_music && cfg.title_music_volume != 0;
+    let mut hidden_for_game = false;
     loop {
+        let mut launch_result = None;
+        if let Some(session) = &mut resident {
+            match session.poll() {
+                Some(game_session::Update::Ready(prepared)) => {
+                    if session.standalone_gamescope {
+                        // Unmap the XWayland surface before giving Kyty the display.
+                        // If that fails, do not leave two fullscreen clients competing.
+                        if !c.window_mut().hide() {
+                            launch_result = Some(format!(
+                                "Cannot hide CatTree for Kyty: {}",
+                                sdl3::get_error()
+                            ));
+                        } else {
+                            hidden_for_game = true;
+                            pads.clear();
+                            axes.clear();
+                        }
+                    }
+                    if launch_result.is_none() {
+                        match session.spawn(prepared) {
+                            Ok(()) => {
+                                notice =
+                                    "Kyty is running. Finish the game before launching another."
+                                        .into();
+                                if let Some(m) = &mut menu {
+                                    m.status = notice.clone();
+                                }
+                                dirty = true;
+                            }
+                            Err(e) => launch_result = Some(game_session::summary(Err(e))),
+                        }
+                    }
+                }
+                Some(game_session::Update::Finished(status)) => launch_result = Some(status),
+                None => {}
+            }
+        }
+        if let Some(status) = launch_result {
+            if !status.is_empty() {
+                eprintln!("{status}");
+            }
+            notice = short(&status, 84);
+            if let Some(m) = &mut menu {
+                m.status = notice.clone();
+            }
+            media_index = None;
+            if hidden_for_game {
+                hidden_for_game = false;
+                pads = Controllers::new(sdl.gamepad()?);
+                controller = pads.active_status();
+                if !c.window_mut().show() {
+                    return Err(format!("Cannot restore CatTree: {}", sdl3::get_error()).into());
+                }
+                layout = Layout::for_output(c.window().size_in_pixels());
+                layout.apply(&mut c)?;
+                // Do not force focus; let the active compositor choose it normally.
+            }
+            dirty = true;
+        }
+        let game_busy = resident.as_ref().is_some_and(Resident::busy);
+        if hidden_for_game {
+            // Never present while unmapped; continue pumping SDL and polling the game.
+            event.wait_event_timeout_ms(32);
+            continue;
+        }
         if inputs.tick() {
             dirty = true;
         }
@@ -798,7 +866,7 @@ pub fn run(
             }
         }
 
-        if !is_demo && !games.is_empty() {
+        if !game_busy && !is_demo && !games.is_empty() {
             if media_index != Some(i) {
                 audio = None;
                 job = None;
@@ -894,7 +962,8 @@ pub fn run(
         if last_motion.elapsed() > Duration::from_secs(3) {
             cursor.show_cursor(false);
         }
-        let loading = trophies.worker.is_some()
+        let loading = game_busy
+            || trophies.worker.is_some()
             || options_job.is_some()
             || tile_job.is_some()
             || (!is_demo && !games.is_empty() && (!media_attempted || job.is_some()));
@@ -1189,6 +1258,17 @@ pub fn run(
             (Act::Play, Page::Control, _) => Act::OpenInputs,
             (act, _, _) => act,
         };
+        let mut launch_request = None;
+        if game_busy
+            && (matches!(act, Act::Quit) || (matches!(act, Act::Back) && page == Page::Home))
+        {
+            notice = "Close Kyty first, then exit CatTree.".into();
+            if let Some(m) = &mut menu {
+                m.status = notice.clone();
+            }
+            dirty = true;
+            continue;
+        }
         match act {
             act if page == Page::Inputs => {
                 match act {
@@ -1338,12 +1418,9 @@ pub fn run(
                                 m.status = "Preview only; no game to launch.".into()
                             }
                             Row::PlayOnce => {
-                                drop(audio.take());
-                                drop(job.take());
-                                pads.clear();
                                 let mut launch = g.clone();
                                 launch.once = Some(m.draft.clone());
-                                return Ok(Some(launch));
+                                launch_request = Some(launch);
                             }
                             _ => m.cycle(row, 1),
                         }
@@ -1380,11 +1457,7 @@ pub fn run(
                     notice = "Preview only. Run without --demo to launch your games.".into();
                     dirty = true;
                 } else {
-                    drop(audio.take());
-                    drop(job.take());
-                    pads.clear();
-                    let g = &games[i].launch;
-                    return Ok(Some(g.clone()));
+                    launch_request = Some(games[i].launch.clone());
                 }
             }
             Act::Back if page != Page::Home => {
@@ -1427,6 +1500,33 @@ pub fn run(
             }
             Act::Quit | Act::Back => return Ok(None),
             _ => {}
+        }
+        if let Some(launch) = launch_request {
+            if let Some(session) = &mut resident {
+                if session.busy() {
+                    notice = "A game is already starting or running.".into();
+                } else {
+                    match session.start(cfg, launch) {
+                        Ok(()) => {
+                            drop(audio.take());
+                            if let Some(worker) = job.take() {
+                                worker.cancel_async();
+                            }
+                            notice = "Preparing Kyty…".into();
+                        }
+                        Err(e) => notice = short(&game_session::summary(Err(e)), 84),
+                    }
+                }
+                if let Some(m) = &mut menu {
+                    m.status = notice.clone();
+                }
+                dirty = true;
+            } else {
+                drop(audio.take());
+                drop(job.take());
+                pads.clear();
+                return Ok(Some(launch));
+            }
         }
     }
 }

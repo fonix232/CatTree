@@ -53,12 +53,18 @@ without stretching tiles. `snd0.at9` gets a bounded one-pass preview. Set `title
 the current session. Missing, unsupported, or corrupt media does not
 prevent play. Native ATRAC9 decoding is available via `native-atrac9`;
 FFmpeg is optional for fallback and for builds without the feature.
-Focus loss does not interrupt title music. Text is rasterized at the
+Normal focus changes do not interrupt title music. CatTree pauses its
+title preview when launching Kyty and resumes it when the game exits.
+Text is rasterized at the
 current drawable scale while the UI retains its logical geometry.
 
 The distro session uses standalone Gamescope. It neither changes the
 system’s default session nor configures autologin. No nested desktop
-starts by default. [Desktop switching notes](docs/desktop-switch.md)
+starts by default. Menu offloading is configurable via `offload_menu`:
+`null` (default) keeps CatTree resident on a regular desktop and offloads
+it in the packaged Gamescope session; `true` always offloads and `false`
+always keeps it resident. In resident Gamescope mode the window is hidden
+during play; it is not an in-game overlay. [Desktop switching notes](docs/desktop-switch.md)
 cover exploration, not shipped features.
 
 ## Homescreen input

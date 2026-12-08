@@ -15,7 +15,7 @@ chmod 755 "$tmp/cattree" "$tmp/Xwayland" "$tmp/gamescope"
 PATH="$tmp:$PATH" CATTREE_SESSION_SIZE=3440x1440 CATTREE_FORCE_COMPOSITION=1 \
     "$dir/cattree-session" > "$tmp/actual"
 printf '%s\n' --backend drm --force-windows-fullscreen --force-composition -w 3440 -h 1440 \
-    -- env SDL_VIDEODRIVER=x11 cattree --fullscreen > "$tmp/expected"
+    -- env SDL_VIDEODRIVER=x11 SDL_VIDEO_DRIVER=x11 CATTREE_STANDALONE_GAMESCOPE=1 cattree --fullscreen > "$tmp/expected"
 diff -u "$tmp/expected" "$tmp/actual"
 if PATH="$tmp:$PATH" CATTREE_SESSION_SIZE=3440x1440x1 "$dir/cattree-session" >/dev/null 2>&1; then
     echo 'Malformed dimensions were accepted' >&2; exit 1
