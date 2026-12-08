@@ -4,9 +4,11 @@ use crate::{
     controllers::{BatteryState, ControllerStatus, Controllers},
     input_settings::{self, DEVICES, InputSettings},
 };
+mod hud;
 mod input_view;
 mod layout;
 mod tiles;
+mod trophy_view;
 use input_view::*;
 use layout::Layout;
 use tiles::{TileJob, TileRequest, apply_tile_update};
@@ -27,7 +29,7 @@ use sdl3::{
     mouse::MouseButton,
     pixels::{Color, PixelFormat},
     rect::Rect,
-    render::{BlendMode, Canvas, Texture, TextureCreator},
+    render::{BlendMode, Canvas, FRect, Texture, TextureCreator},
     video::{Window, WindowContext},
 };
 use std::sync::{atomic::AtomicBool, mpsc::TryRecvError};
@@ -53,6 +55,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Typeface<'a> {
     font: Font,
     labels: HashMap<(String, u16), Texture<'a>>,
+    pixel_scale: f32,
 }
 impl<'a> Typeface<'a> {
     fn new() -> Result<Self> {
@@ -63,7 +66,17 @@ impl<'a> Typeface<'a> {
         Ok(Self {
             font,
             labels: HashMap::new(),
+            pixel_scale: 1.0,
         })
+    }
+    fn set_pixel_scale(&mut self, scale: f32) {
+        if self.pixel_scale != scale {
+            self.labels.clear();
+            self.pixel_scale = scale;
+        }
+    }
+    fn raster_size(&self, size: u16) -> f32 {
+        (f32::from(size) * self.pixel_scale).max(1.0)
     }
     fn fit(&self, value: &str, size: u16, width: f32) -> String {
         let size = f32::from(size);
@@ -98,14 +111,16 @@ impl<'a> Typeface<'a> {
             if self.labels.len() >= 144 {
                 self.labels.clear();
             }
+            let px = self.raster_size(size);
+            let baseline = px.ceil() as i32;
             let mut x = 0.0_f32;
             let mut glyphs = vec![];
             let mut width = 1;
-            let height = u32::from(size) * 2;
+            let height = (baseline as u32) * 2;
             for ch in s.chars().take(96) {
-                let (m, a) = self.font.rasterize(ch, f32::from(size));
+                let (m, a) = self.font.rasterize(ch, px);
                 let dx = (x.round() as i32 + m.xmin).max(0) as usize;
-                let dy = (i32::from(size) - m.ymin - m.height as i32).max(0) as usize;
+                let dy = (baseline - m.ymin - m.height as i32).max(0) as usize;
                 width = width.max(dx + m.width + 1);
                 x += m.advance_width;
                 glyphs.push((dx, dy, m, a));
@@ -127,7 +142,19 @@ impl<'a> Typeface<'a> {
         let t = self.labels.get_mut(&key).unwrap();
         t.set_color_mod(rgb.0, rgb.1, rgb.2);
         let q = t.query();
-        c.copy(t, None, Rect::new(pos.0, pos.1, q.width, q.height))?;
+        // SDL renders in logical coordinates. Map the native-pixel glyph bitmap
+        // back to those coordinates without resizing it to the old font size.
+        let scale = self.pixel_scale;
+        c.copy(
+            t,
+            None,
+            FRect::new(
+                (pos.0 as f32 * scale).round() / scale,
+                (pos.1 as f32 * scale).round() / scale,
+                q.width as f32 / scale,
+                q.height as f32 / scale,
+            ),
+        )?;
         Ok(())
     }
 }
@@ -194,9 +221,11 @@ enum Act {
     Up,
     Down,
     OptionRow(usize),
+    OptionTab(GameSection),
     InputRow(usize),
     InputDevice(usize),
     InputEdit(usize),
+    TrophyRow(usize),
     Home(HomeFocus),
     OpenInputs,
     Play,
@@ -219,8 +248,8 @@ impl From<Action> for Act {
         }
     }
 }
-const OPTION_ROWS: usize = 7;
-const OPTION_Y: i32 = 142;
+const OPTION_ROWS: usize = 6;
+const OPTION_Y: i32 = 178;
 const OPTION_STEP: i32 = 39;
 const OPTION_BACK: (i32, i32, u32, u32) = (885, 91, 142, 36);
 
@@ -289,11 +318,40 @@ fn options_back() -> Rect {
     Rect::new(x, y, w, h)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GameSection {
+    Options,
+    Mods,
+    Cheats,
+}
+impl GameSection {
+    const ALL: [Self; 3] = [Self::Options, Self::Mods, Self::Cheats];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Options => "Options",
+            Self::Mods => "Mods",
+            Self::Cheats => "Cheats",
+        }
+    }
+    fn next(self, delta: isize) -> Self {
+        Self::ALL[(self as isize + delta).clamp(0, 2) as usize]
+    }
+}
+fn option_tab(section: GameSection) -> Rect {
+    Rect::new(250 + section as i32 * 173, 139, 165, 32)
+}
+fn option_tab_hit(point: (i32, i32)) -> Option<GameSection> {
+    GameSection::ALL
+        .into_iter()
+        .find(|&section| option_tab(section).contains_point(point))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Row {
     Resolution,
     Switch(usize),
-    Cheat(usize),
+    Patch(usize),
+    DiscardStale,
     Save,
     PlayOnce,
     Reset,
@@ -301,34 +359,80 @@ enum Row {
 struct GameMenu {
     draft: Overrides,
     view: OptionsView,
+    section: GameSection,
+    page_focus: bool,
+    entries: [Vec<usize>; 2],
     row: usize,
     first: usize,
     status: String,
 }
 impl GameMenu {
     fn new(draft: Overrides, view: OptionsView) -> Self {
-        let status = view.warning.clone().unwrap_or_else(|| match &view.cheats {
-            Ok(c) if c.stale(&draft) => {
-                "Cheat file changed. Cheats paused until reviewed or reset.".into()
+        let mut entries = [Vec::new(), Vec::new()];
+        if let Ok(catalog) = &view.cheats {
+            for i in 0..catalog.mods.len() {
+                let kind = match catalog.kind(i) {
+                    game_options::ModKind::Mod => 0,
+                    game_options::ModKind::Cheat => 1,
+                };
+                entries[kind].push(i);
             }
-            Ok(c) => format!("Version {} • Local cheat file", c.version),
-            Err(e) => (*e).into(),
-        });
+        }
         Self {
             draft,
             view,
+            section: GameSection::Options,
+            page_focus: false,
+            entries,
             row: 0,
             first: 0,
-            status,
+            status: String::new(),
         }
     }
-    fn cheat_count(&self) -> usize {
-        self.view.cheats.as_ref().map_or(0, |c| c.mods.len())
+    fn content_len(&self) -> usize {
+        match self.section {
+            GameSection::Options => 1 + TOGGLES.len(),
+            GameSection::Mods => self.entries[0].len(),
+            GameSection::Cheats => self.entries[1].len(),
+        }
+    }
+    fn has_stale_choices(&self) -> bool {
+        self.section != GameSection::Options
+            && self
+                .view
+                .cheats
+                .as_ref()
+                .is_ok_and(|c| c.stale(&self.draft))
+    }
+    fn legacy_patch_paused(&self) -> bool {
+        self.has_stale_choices()
+            && self
+                .draft
+                .cheats
+                .as_ref()
+                .is_some_and(|choice| choice.identities.is_empty())
+    }
+    fn discard_stale(&mut self) {
+        if let Ok(catalog) = &self.view.cheats
+            && catalog.discard_stale(&mut self.draft)
+        {
+            self.status = "Unmatched patch choices discarded. Save to keep the change.".into();
+            self.select(self.row);
+        }
     }
     fn len(&self) -> usize {
-        1 + TOGGLES.len() + self.cheat_count() + 3
+        self.content_len() + usize::from(self.has_stale_choices()) + 3
+    }
+    fn switch(&mut self, section: GameSection) {
+        if self.section != section {
+            self.section = section;
+            self.row = 0;
+            self.first = 0;
+        }
+        self.page_focus = true;
     }
     fn select(&mut self, row: usize) {
+        self.page_focus = false;
         self.row = row.min(self.len() - 1);
         if self.row < self.first {
             self.first = self.row;
@@ -337,22 +441,69 @@ impl GameMenu {
             self.first = self.row + 1 - OPTION_ROWS;
         }
     }
-    fn row(&self, i: usize) -> Row {
-        match i {
-            0 => Row::Resolution,
-            i if i <= TOGGLES.len() => Row::Switch(i - 1),
-            i => {
-                let j = i - TOGGLES.len() - 1;
-                if j < self.cheat_count() {
-                    Row::Cheat(j)
-                } else {
-                    match j - self.cheat_count() {
-                        0 => Row::Save,
-                        1 => Row::PlayOnce,
-                        _ => Row::Reset,
-                    }
-                }
+    fn vertical(&mut self, down: bool) {
+        if self.page_focus {
+            if down {
+                self.select(self.row);
             }
+        } else if !down && self.row == 0 {
+            self.page_focus = true;
+        } else {
+            self.select(if down { self.row + 1 } else { self.row - 1 });
+        }
+    }
+    fn horizontal(&mut self, delta: isize) {
+        if self.page_focus {
+            self.switch(self.section.next(delta));
+        } else {
+            self.cycle(self.row(self.row), delta);
+        }
+    }
+    fn row(&self, mut i: usize) -> Row {
+        if self.has_stale_choices() {
+            if i == 0 {
+                return Row::DiscardStale;
+            }
+            i -= 1;
+        }
+        if i < self.content_len() {
+            match self.section {
+                GameSection::Options if i == 0 => Row::Resolution,
+                GameSection::Options => Row::Switch(i - 1),
+                GameSection::Mods => Row::Patch(self.entries[0][i]),
+                GameSection::Cheats => Row::Patch(self.entries[1][i]),
+            }
+        } else {
+            match i - self.content_len() {
+                0 => Row::Save,
+                1 => Row::PlayOnce,
+                _ => Row::Reset,
+            }
+        }
+    }
+    fn message(&self) -> String {
+        if !self.status.is_empty() {
+            return self.status.clone();
+        }
+        if let Some(warning) = &self.view.warning {
+            return warning.clone();
+        }
+        if self.section == GameSection::Options {
+            return "Save and Play Once use changes from all three pages.".into();
+        }
+        match &self.view.cheats {
+            Ok(_) if self.legacy_patch_paused() => {
+                "Old patch choices are paused. Review or discard them before launching.".into()
+            }
+            Ok(catalog) if catalog.stale(&self.draft) => {
+                "Unmatched saved patch choices. Review entries or discard those choices.".into()
+            }
+            Ok(_) if self.content_len() == 0 => format!(
+                "No {} in the local file.",
+                self.section.label().to_ascii_lowercase()
+            ),
+            Ok(catalog) => format!("Version {} • Local Kyty file", catalog.version),
+            Err(error) => (*error).into(),
         }
     }
     fn cycle(&mut self, row: Row, delta: isize) {
@@ -389,7 +540,7 @@ impl GameMenu {
                     }
                 }
             }
-            Row::Cheat(i) => {
+            Row::Patch(i) => {
                 if let Ok(catalog) = &self.view.cheats {
                     let current = catalog.state(&self.draft, i);
                     catalog.set(&mut self.draft, i, tri(current));
@@ -431,17 +582,23 @@ impl GameMenu {
                     self.view.base_switches[i],
                 ),
             ),
-            Row::Cheat(i) => {
-                let c = self.view.cheats.as_ref().expect("cheat row exists");
+            Row::Patch(i) => {
+                let c = self.view.cheats.as_ref().expect("patch row exists");
                 (
-                    format!("Cheat: {}", short(&c.mods[i].0, 52)),
-                    if c.stale(&self.draft) {
-                        "Paused".into()
+                    short(&c.mods[i].0, 52),
+                    if self.legacy_patch_paused() {
+                        "Review required".into()
+                    } else if c.needs_review(&self.draft, i) {
+                        "Review (Off)".into()
                     } else {
                         state(c.state(&self.draft, i), c.mods[i].1)
                     },
                 )
             }
+            Row::DiscardStale => (
+                "Discard unmatched saved patch choices".into(),
+                String::new(),
+            ),
             Row::Save => ("Save for this game".into(), String::new()),
             Row::PlayOnce => ("Play once without saving".into(), String::new()),
             Row::Reset => ("Reset to Kyty and CatTree defaults".into(), String::new()),
@@ -505,7 +662,8 @@ pub fn run(
     let mut inputs_from = Page::Home;
     let mut control_row_selected = 0;
     let mut controller = pads.active_status();
-    let mut checked_power = Instant::now();
+    let mut clock = hud::Clock::local();
+    let mut checked_header = Instant::now();
     let mut builder = video.window("CatTree", 1280, 536);
     builder.resizable().position_centered().high_pixel_density();
     if fullscreen {
@@ -527,6 +685,7 @@ pub fn run(
     let mut page = Page::Home;
     let mut home_focus = HomeFocus::initial(!games.is_empty());
     let mut menu: Option<GameMenu> = None;
+    let mut trophies = trophy_view::View::default();
     let mut options_job: Option<OptionsJob> = None;
     let mut notice = short(status, 84);
     let mut last_motion = Instant::now();
@@ -546,16 +705,16 @@ pub fn run(
     let mut job: Option<Job> = None;
     let mut hero: Option<Texture<'_>> = None;
     let mut audio: Option<AudioStreamOwner> = None;
-    let mut has_focus = c.window().has_input_focus();
     let mut play_music = cfg.title_music && cfg.title_music_volume != 0;
     loop {
         if inputs.tick() {
             dirty = true;
         }
-        if page == Page::Control && checked_power.elapsed() >= Duration::from_secs(1) {
-            checked_power = Instant::now();
-            let observed = pads.active_status();
-            if observed != controller {
+        if checked_header.elapsed() >= Duration::from_secs(1) {
+            checked_header = Instant::now();
+            let (local, observed) = (hud::Clock::local(), pads.active_status());
+            if local != clock || observed != controller {
+                clock = local;
                 controller = observed;
                 dirty = true;
             }
@@ -671,7 +830,7 @@ pub fn run(
                             dirty = true;
                         }
                         Ok(Update::Music(pcm)) if play_music => {
-                            audio = play_preview(&sdl, pcm, cfg.title_music_volume, has_focus);
+                            audio = play_preview(&sdl, pcm, cfg.title_music_volume);
                         }
                         Ok(Update::Music(_)) => (),
                         Err(TryRecvError::Empty) => break,
@@ -687,6 +846,7 @@ pub fn run(
             }
         }
 
+        dirty |= trophies.poll();
         if (dirty || animate_at.elapsed() < Duration::from_millis(190))
             && (frame.is_some() || draw_at.elapsed() >= Duration::from_millis(15))
         {
@@ -706,12 +866,14 @@ pub fn run(
                 page,
                 home_focus,
                 menu.as_ref(),
+                &mut trophies,
                 &notice,
                 animate_at.elapsed(),
                 is_demo,
                 play_music,
                 &inputs,
                 &pads,
+                clock,
                 controller.as_ref(),
                 control_row_selected,
             )?;
@@ -728,7 +890,8 @@ pub fn run(
         if last_motion.elapsed() > Duration::from_secs(3) {
             cursor.show_cursor(false);
         }
-        let loading = options_job.is_some()
+        let loading = trophies.worker.is_some()
+            || options_job.is_some()
             || tile_job.is_some()
             || (!is_demo && !games.is_empty() && (!media_attempted || job.is_some()));
         let Some(e) = event.wait_event_timeout_ms(if active {
@@ -746,25 +909,10 @@ pub fn run(
                 win_event: sdl3::event::WindowEvent::FocusLost,
                 ..
             } => {
-                has_focus = false;
+                // Input capture is focus-sensitive; title media is not.
                 if inputs.capture.is_some() {
                     inputs.cancel("Window lost focus. Mapping cancelled.");
                     dirty = true;
-                }
-                if let Some(stream) = &audio {
-                    // A window manager can briefly remove focus during interactive
-                    // resize. Keep the queued preview so that it can continue.
-                    let _ = set_preview_focus(stream, false);
-                }
-                Act::None
-            }
-            Event::Window {
-                win_event: sdl3::event::WindowEvent::FocusGained,
-                ..
-            } => {
-                has_focus = true;
-                if let Some(stream) = &audio {
-                    let _ = set_preview_focus(stream, true);
                 }
                 Act::None
             }
@@ -879,10 +1027,7 @@ pub fn run(
                     Act::None
                 };
                 *old = next;
-                if matches!(a, Act::None)
-                    || inputs.capture.is_some()
-                    || (vertical && page == Page::Trophies)
-                {
+                if matches!(a, Act::None) || inputs.capture.is_some() {
                     Act::None
                 } else {
                     let old = pads.active_id();
@@ -963,6 +1108,8 @@ pub fn run(
                 } else if page == Page::Options {
                     if options_back().contains_point(p) {
                         Act::Back
+                    } else if let Some(section) = option_tab_hit(p) {
+                        Act::OptionTab(section)
                     } else {
                         menu.as_ref()
                             .and_then(|m| option_hit(p, m.first, m.len()))
@@ -977,6 +1124,14 @@ pub fn run(
                         Act::OpenInputs
                     } else {
                         Act::Back
+                    }
+                } else if page == Page::Trophies {
+                    match trophies.hit(p) {
+                        Some(trophy_view::Click::Back) => Act::Back,
+                        Some(trophy_view::Click::Page(false)) => Act::Prev,
+                        Some(trophy_view::Click::Page(true)) => Act::Next,
+                        Some(trophy_view::Click::Select(i)) => Act::TrophyRow(i),
+                        None => Act::None,
                     }
                 } else if page != Page::Home {
                     Act::Back
@@ -1009,7 +1164,10 @@ pub fn run(
                 }
             }
             Event::MouseWheel { y, .. } if y != 0.0 && inputs.capture.is_none() => {
-                if matches!(page, Page::Options | Page::Inputs | Page::Control) {
+                if matches!(
+                    page,
+                    Page::Options | Page::Inputs | Page::Control | Page::Trophies
+                ) {
                     if y > 0.0 { Act::Up } else { Act::Down }
                 } else {
                     if page == Page::Home && !games.is_empty() {
@@ -1073,6 +1231,15 @@ pub fn run(
                 }
                 dirty = true;
             }
+            Act::Up | Act::Down if page == Page::Trophies => {
+                dirty |= trophies.step(matches!(act, Act::Down));
+            }
+            Act::Prev | Act::Next if page == Page::Trophies => {
+                dirty |= trophies.turn(matches!(act, Act::Next));
+            }
+            Act::TrophyRow(index) if page == Page::Trophies => {
+                dirty |= trophies.select(index);
+            }
             Act::Home(HomeFocus::Inputs) | Act::OpenInputs => {
                 inputs_from = page;
                 inputs.open(pads.active_id().is_some());
@@ -1127,17 +1294,19 @@ pub fn run(
                         page = Page::Home;
                         menu = None;
                     }
-                    Act::Up => m.select(m.row.saturating_sub(1)),
-                    Act::Down => m.select(m.row + 1),
+                    Act::Up | Act::Down => m.vertical(matches!(act, Act::Down)),
                     Act::Prev | Act::Next => {
-                        m.cycle(m.row(m.row), if matches!(act, Act::Prev) { -1 } else { 1 });
+                        m.horizontal(if matches!(act, Act::Prev) { -1 } else { 1 });
                     }
+                    Act::OptionTab(section) => m.switch(section),
+                    Act::Play if m.page_focus => m.select(m.row),
                     Act::Play | Act::OptionRow(_) => {
                         if let Act::OptionRow(row) = act {
                             m.select(row);
                         }
                         let row = m.row(m.row);
                         match row {
+                            Row::DiscardStale => m.discard_stale(),
                             Row::Save | Row::Reset if is_demo => {
                                 m.status = "Preview only; nothing was saved.".into()
                             }
@@ -1215,10 +1384,14 @@ pub fn run(
                 }
             }
             Act::Back if page != Page::Home => {
+                if page == Page::Trophies {
+                    trophies.close();
+                }
                 page = Page::Home;
                 dirty = true;
             }
             Act::Home(HomeFocus::Trophies) if !games.is_empty() => {
+                trophies.open(cfg, &games[i], is_demo);
                 page = Page::Trophies;
                 dirty = true;
             }
@@ -1239,7 +1412,6 @@ pub fn run(
             }
             Act::Home(HomeFocus::Control) => {
                 controller = pads.active_status();
-                checked_power = Instant::now();
                 control_row_selected = 0;
                 page = Page::Control;
                 dirty = true;
@@ -1254,23 +1426,7 @@ pub fn run(
         }
     }
 }
-fn set_preview_focus(
-    stream: &AudioStreamOwner,
-    focused: bool,
-) -> std::result::Result<(), sdl3::Error> {
-    if focused {
-        stream.resume()
-    } else {
-        stream.pause()
-    }
-}
-
-fn play_preview(
-    sdl: &sdl3::Sdl,
-    pcm: Vec<u8>,
-    volume: u8,
-    focused: bool,
-) -> Option<AudioStreamOwner> {
+fn play_preview(sdl: &sdl3::Sdl, pcm: Vec<u8>, volume: u8) -> Option<AudioStreamOwner> {
     let subsystem = sdl.audio().ok()?;
     let spec = AudioSpec {
         freq: Some(title_media::PCM_HZ),
@@ -1284,7 +1440,7 @@ fn play_preview(
     stream.set_gain(f32::from(volume) / 100.0).ok()?;
     stream.put_data(&pcm).ok()?;
     stream.flush().ok()?;
-    set_preview_focus(&stream, focused).ok()?;
+    stream.resume().ok()?;
     Some(stream)
 }
 #[allow(clippy::too_many_arguments)]
@@ -1302,15 +1458,18 @@ fn draw<'a>(
     page: Page,
     home_focus: HomeFocus,
     menu: Option<&GameMenu>,
+    trophies: &mut trophy_view::View<'a>,
     status: &str,
     elapsed: Duration,
     is_demo: bool,
     play_music: bool,
     inputs: &InputSettings,
     pads: &Controllers,
+    clock: Option<hud::Clock>,
     controller: Option<&ControllerStatus>,
     control_row_selected: usize,
 ) -> Result<()> {
+    text.set_pixel_scale(layout.pixel_scale());
     c.set_viewport(None);
     c.set_draw_color(Color::RGB(7, 12, 24));
     c.clear();
@@ -1490,36 +1649,35 @@ fn draw<'a>(
         Rect::new(0, footer_y, full.width(), 63),
         Color::RGBA(4, 10, 21, 213),
     )?;
-    for (offset, label) in [
-        format!(
-            "{}   {}  Move",
-            prompts.nav(Action::Up, Action::Down),
-            prompts.nav(Action::Prev, Action::Next)
-        ),
-        format!("{}  Select", short(&prompts.hint(Action::Play), 15)),
-        format!("{}  Back", short(&prompts.hint(Action::Back), 15)),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        text.draw(
-            c,
-            tc,
-            &label,
-            15,
-            (content.x() + 64 + offset as i32 * 220, footer_y + 18),
-            pale,
-        )?;
-    }
+    draw_prompt_row(
+        c,
+        tc,
+        text,
+        &prompts,
+        (content.x() + 64, footer_y + 18),
+        &[
+            (
+                &[Action::Up, Action::Down, Action::Prev, Action::Next],
+                "Move",
+            ),
+            (&[Action::Play], "Select"),
+            (&[Action::Back], "Back"),
+        ],
+        pale,
+    )?;
     if page != Page::Home {
         fill(c, full, Color::RGBA(3, 7, 14, 188))?;
     }
+    hud::draw(c, tc, text, full.right() - 64, clock, controller)?;
     // Mouse events also use this viewport. SDL converts window coordinates
     // into it, including any display scaling and fractional margins.
     c.set_viewport(content);
     if page != Page::Home {
         if page == Page::Inputs {
             return draw_input_settings(c, tc, text, inputs, &prompts);
+        }
+        if page == Page::Trophies {
+            return trophies.draw(c, tc, text, &games[i].name, &prompts);
         }
         if let Some(m) = menu.filter(|_| page == Page::Options) {
             let rect = Rect::new(227, 63, 826, 411);
@@ -1530,12 +1688,36 @@ fn draw<'a>(
             text.draw(c, tc, &short(&games[i].name, 48), 15, (251, 109), accent)?;
             fill(c, options_back(), Color::RGB(38, 59, 90))?;
             text.draw(c, tc, "Back", 16, (930, 95), white)?;
+            for section in GameSection::ALL {
+                let r = option_tab(section);
+                let active = section == m.section;
+                let focused = active && m.page_focus;
+                fill(
+                    c,
+                    r,
+                    if focused {
+                        Color::RGB(214, 236, 255)
+                    } else if active {
+                        Color::RGB(61, 94, 139)
+                    } else {
+                        Color::RGB(24, 39, 64)
+                    },
+                )?;
+                text.draw(
+                    c,
+                    tc,
+                    section.label(),
+                    16,
+                    (r.x() + 12, r.y() + 4),
+                    if focused { (15, 28, 47) } else { white },
+                )?;
+            }
             for (slot, j) in (m.first..m.len()).take(OPTION_ROWS).enumerate() {
                 let r = option_rect(slot);
                 fill(
                     c,
                     r,
-                    if j == m.row {
+                    if !m.page_focus && j == m.row {
                         Color::RGB(61, 94, 139)
                     } else {
                         Color::RGB(24, 39, 64)
@@ -1545,27 +1727,31 @@ fn draw<'a>(
                 text.draw(c, tc, &name, 16, (r.x() + 12, r.y() + 6), white)?;
                 text.draw(c, tc, &value, 16, (r.x() + 575, r.y() + 6), accent)?;
             }
-            text.draw(c, tc, &short(&m.status, 80), 14, (251, 419), accent)?;
-            text.draw(
-                c,
-                tc,
-                &format!(
-                    "{} Navigate   {} Edit   {} Select   {} Back",
-                    prompts.nav(Action::Up, Action::Down),
-                    prompts.nav(Action::Prev, Action::Next),
-                    prompts.hint(Action::Play),
-                    prompts.hint(Action::Back)
-                ),
-                14,
-                (251, 445),
-                pale,
-            )?;
+            text.draw(c, tc, &short(&m.message(), 75), 14, (251, 419), accent)?;
+            let groups: &[(&[Action], &str)] = if m.page_focus {
+                &[
+                    (&[Action::Prev, Action::Next], "Switch page"),
+                    (&[Action::Down, Action::Play], "Entries"),
+                    (&[Action::Back], "Back"),
+                ]
+            } else {
+                &[
+                    (&[Action::Up, Action::Down], "Move"),
+                    (&[Action::Prev, Action::Next], "Edit"),
+                    (&[Action::Play], "Select"),
+                    (&[Action::Back], "Back"),
+                ]
+            };
+            draw_prompt_row(c, tc, text, &prompts, (251, 443), groups, pale)?;
+            if !m.page_focus {
+                text.draw(c, tc, "Up from first row: Pages", 13, (777, 146), pale)?;
+            }
             text.draw(
                 c,
                 tc,
                 &format!("{}/{}", m.row + 1, m.len()),
                 14,
-                (967, 445),
+                (977, 412),
                 pale,
             )?;
             return Ok(());
@@ -1608,48 +1794,14 @@ fn draw<'a>(
                 (265, 337),
                 pale,
             )?;
-        } else {
-            text.draw(c, tc, "Trophies", 34, (265, 136), white)?;
-            let g = &games[i];
-            text.draw(c, tc, &short(&g.name, 50), 21, (265, 197), accent)?;
-            if g.trophies.is_empty() {
-                text.draw(
-                    c,
-                    tc,
-                    "No local trophy records found for this game and user.",
-                    18,
-                    (265, 252),
-                    pale,
-                )?;
-            } else {
-                text.draw(
-                    c,
-                    tc,
-                    &format!(
-                        "{} unlocked across {} group(s)",
-                        g.unlocked(),
-                        g.trophies.len()
-                    ),
-                    20,
-                    (265, 242),
-                    white,
-                )?;
-                let groups = g
-                    .trophies
-                    .iter()
-                    .take(5)
-                    .map(|(k, n)| format!("Group {k}: {n}"))
-                    .collect::<Vec<_>>()
-                    .join("    /    ");
-                text.draw(c, tc, &groups, 16, (265, 292), pale)?;
-            }
         }
-        text.draw(
+        draw_prompt_row(
             c,
             tc,
-            &format!("{}  Back", prompts.hint(Action::Back)),
-            16,
-            (265, 376),
+            text,
+            &prompts,
+            (265, 373),
+            &[(&[Action::Back], "Back")],
             pale,
         )?;
     }
@@ -1685,6 +1837,94 @@ mod tests {
     use super::*;
 
     #[test]
+    fn game_options_pages_keep_the_draft_and_allow_empty_tabs() {
+        let mut menu = GameMenu::new(
+            Overrides::default(),
+            OptionsView {
+                base_screen: [3440, 1440],
+                base_switches: [false; TOGGLES.len()],
+                warning: None,
+                cheats: Err("no local patch file"),
+            },
+        );
+        assert_eq!(menu.section, GameSection::Options);
+        assert_eq!(menu.row(0), Row::Resolution);
+        menu.horizontal(1);
+        assert_eq!(menu.draft.screen, Some(RESOLUTIONS[0]));
+        menu.vertical(false);
+        assert!(menu.page_focus);
+        menu.horizontal(1);
+        assert_eq!(menu.section, GameSection::Mods);
+        assert_eq!(menu.len(), 3);
+        assert_eq!(menu.row(0), Row::Save);
+        menu.vertical(true);
+        assert!(!menu.page_focus);
+        menu.vertical(false);
+        menu.horizontal(1);
+        assert_eq!(menu.section, GameSection::Cheats);
+        assert_eq!(menu.row(1), Row::PlayOnce);
+        assert_eq!(menu.draft.screen, Some(RESOLUTIONS[0]));
+        for section in GameSection::ALL {
+            let tab = option_tab(section);
+            assert_eq!(option_tab_hit((tab.x() + 4, tab.y() + 4)), Some(section));
+        }
+    }
+
+    #[test]
+    fn game_options_pages_keep_mod_and_cheat_catalog_indices() {
+        let path =
+            std::env::temp_dir().join(format!("cattree-ui-tabs-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{"id":"PPSA12345","version":"01.000.000","process":"eboot.bin","mods":[
+                {"name":"Timer rule","kind":"cheat","enabled":false,"memory":[]},
+                {"name":"Display rule","kind":"mod","enabled":false,"memory":[]}
+            ]}"#,
+        )
+        .unwrap();
+        let args = ["--game-patch".into(), path.clone().into_os_string()];
+        let meta = serde_json::json!({"titleId": "PPSA12345", "contentVersion": "01.000.000"});
+        let catalog = game_options::Catalog::read(&args, &meta, None).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut menu = GameMenu::new(
+            Overrides::default(),
+            OptionsView {
+                base_screen: [3440, 1440],
+                base_switches: [false; TOGGLES.len()],
+                warning: None,
+                cheats: Ok(catalog),
+            },
+        );
+        assert_eq!(menu.content_len(), 1 + TOGGLES.len());
+        menu.switch(GameSection::Mods);
+        assert_eq!(menu.row(0), Row::Patch(1));
+        assert_eq!(menu.label(menu.row(0)).0, "Display rule");
+        menu.cycle(menu.row(0), 1);
+        menu.switch(GameSection::Cheats);
+        assert_eq!(menu.row(0), Row::Patch(0));
+        assert_eq!(menu.label(menu.row(0)).0, "Timer rule");
+        menu.cycle(menu.row(0), 1);
+        let catalog = menu.view.cheats.as_ref().unwrap();
+        assert_eq!(catalog.state(&menu.draft, 0), Some(true));
+        assert_eq!(catalog.state(&menu.draft, 1), Some(true));
+        menu.draft = Overrides {
+            screen: Some([3440, 1440]),
+            cheats: Some(cattree_core::Cheats {
+                revision: u64::MAX,
+                states: [(0, true)].into(),
+                identities: Default::default(),
+            }),
+            ..Overrides::default()
+        };
+        assert_eq!(menu.row(0), Row::DiscardStale);
+        assert_eq!(menu.label(menu.row(1)).1, "Review required");
+        menu.discard_stale();
+        assert_eq!(menu.draft.screen, Some([3440, 1440]));
+        assert!(menu.draft.cheats.is_none());
+        assert_eq!(menu.row(0), Row::Patch(0));
+    }
+
+    #[test]
     fn home_title_fits_before_counter_by_rendered_width() {
         let text = Typeface::new().unwrap();
         let narrow = "i".repeat(60);
@@ -1694,6 +1934,19 @@ mod tests {
         assert!(fitted.ends_with('…'));
         assert!(fitted.chars().count() < 44);
         assert_eq!(text.fit("SuperTuxKart", 42, 1048.0), "SuperTuxKart");
+    }
+
+    #[test]
+    fn resized_text_uses_drawable_pixels_without_changing_logical_fit() {
+        let mut text = Typeface::new().unwrap();
+        let label = "A long game name to truncate";
+        let expected = text.fit(label, 20, 150.0);
+        text.set_pixel_scale(Layout::for_output((2560, 1072)).pixel_scale());
+        assert_eq!(text.raster_size(20), 40.0);
+        assert_eq!(text.fit(label, 20, 150.0), expected);
+        text.set_pixel_scale(Layout::for_output((640, 268)).pixel_scale());
+        assert_eq!(text.raster_size(20), 10.0);
+        assert_eq!(text.fit(label, 20, 150.0), expected);
     }
 
     #[test]
@@ -1758,31 +2011,19 @@ mod tests {
         }
     }
     #[test]
-    fn title_music_keeps_queued_audio_through_focus_changes() {
+    fn title_music_plays_without_a_focused_window() {
         sdl3::hint::set_with_priority("SDL_AUDIO_DRIVER", "dummy", &sdl3::hint::Hint::Override);
         let sdl = sdl3::init().unwrap();
         let pcm = vec![0; title_media::PCM_HZ as usize * title_media::PCM_CHANNELS as usize * 4];
         let len = pcm.len() as i32;
-        // A decode may finish while resize temporarily owns the window focus.
-        let stream = play_preview(&sdl, pcm, 30, false).unwrap();
-        assert!(stream.device_paused().unwrap());
-        assert_eq!(stream.queued_bytes().unwrap(), len);
-
-        set_preview_focus(&stream, true).unwrap();
+        // No window exists: a worker result is playable regardless of input focus.
+        let stream = play_preview(&sdl, pcm, 30).unwrap();
         assert!(!stream.device_paused().unwrap());
-        set_preview_focus(&stream, false).unwrap();
-        assert!(stream.device_paused().unwrap());
-        let queued = stream.queued_bytes().unwrap();
-        assert!(queued > 0);
-        std::thread::sleep(Duration::from_millis(35));
-        assert_eq!(stream.queued_bytes().unwrap(), queued);
-
-        set_preview_focus(&stream, true).unwrap();
         let until = Instant::now() + Duration::from_secs(1);
-        while stream.queued_bytes().unwrap() == queued && Instant::now() < until {
+        while stream.queued_bytes().unwrap() == len && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(stream.queued_bytes().unwrap() < queued);
+        assert!(stream.queued_bytes().unwrap() < len);
     }
 
     #[test]
@@ -1797,7 +2038,7 @@ mod tests {
         let Update::Music(pcm) = job.updates.recv_timeout(Duration::from_secs(6)).unwrap() else {
             panic!("expected a music preview");
         };
-        assert!(play_preview(&sdl3::init().unwrap(), pcm, 30, true).is_some());
+        assert!(play_preview(&sdl3::init().unwrap(), pcm, 30).is_some());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

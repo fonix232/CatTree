@@ -6,16 +6,22 @@ use sdl3::{rect::Rect, sys::render};
 pub(super) struct Layout {
     width: u32,
     height: u32,
+    pixels: (u32, u32),
 }
 
 impl Layout {
     pub(super) fn for_output((width, height): (u32, u32)) -> Self {
-        let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
+        let pixels = (width.max(1), height.max(1));
+        let (width, height) = (f64::from(pixels.0), f64::from(pixels.1));
         let scale = (width / f64::from(W)).min(height / f64::from(H));
         Self {
             width: (width / scale).round().min(f64::from(i32::MAX)) as u32,
             height: (height / scale).round().min(f64::from(i32::MAX)) as u32,
+            pixels,
         }
+    }
+    pub(super) fn pixel_scale(self) -> f32 {
+        (self.pixels.0 as f32 / self.width as f32).min(self.pixels.1 as f32 / self.height as f32)
     }
     pub(super) fn apply(self, renderer: &mut Screen) -> Result<()> {
         renderer.set_logical_size(
@@ -82,5 +88,18 @@ mod tests {
             let crop = layout.cover(1280, 720);
             assert!(crop.width() <= 1280 && crop.height() <= 720);
         }
+    }
+
+    #[test]
+    fn proportional_resize_changes_pixel_scale_even_when_layout_geometry_matches() {
+        let small = Layout::for_output((640, 268));
+        let base = Layout::for_output((1280, 536));
+        let large = Layout::for_output((2560, 1072));
+        assert_eq!(small.content(), large.content());
+        assert_eq!(small.full(), large.full());
+        assert_ne!(small, large);
+        assert_eq!(small.pixel_scale(), 0.5);
+        assert_eq!(base.pixel_scale(), 1.0);
+        assert_eq!(large.pixel_scale(), 2.0);
     }
 }

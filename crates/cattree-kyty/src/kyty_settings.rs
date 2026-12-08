@@ -324,6 +324,12 @@ impl<'a> Profiles<'a> {
             .and_then(|s| s.parse().ok())
             .unwrap_or(cfg.user_id)
     }
+    pub(crate) fn console_language(&self, path: &Path) -> usize {
+        self.profile(path)
+            .and_then(|p| scalar(p, "console_language"))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1)
+    }
 }
 
 fn resolve(base: &Path, text: &str) -> PathBuf {

@@ -551,6 +551,180 @@ esac
 mod options_tests {
     use super::*;
     #[test]
+    fn imported_patch_merge_preserves_only_compatible_choices() {
+        use crate::game_options::{Catalog, ModKind};
+        use serde_json::{Value, json};
+        use std::sync::atomic::AtomicBool;
+
+        let dir =
+            std::env::temp_dir().join(format!("cattree-imported-patches-{}", std::process::id()));
+        let game = dir.join("Game");
+        let patch = dir.join("patch.json");
+        let options_dir = dir.join("options");
+        fs::create_dir_all(game.join("sce_sys")).unwrap();
+        fs::write(game.join("eboot.bin"), []).unwrap();
+        fs::write(
+            game.join("sce_sys/param.json"),
+            r#"{"titleId":"PPSA12345","contentVersion":"01.000.000"}"#,
+        )
+        .unwrap();
+
+        // Synthetic records with the same shape as a local GoldHEN-style plan.
+        let entry = |name, enabled, value| {
+            json!({
+                "name": name, "enabled": enabled,
+                "memory": [{"offset": "0x1234", "off": "00", "on": value}],
+            })
+        };
+        let widescreen = entry("21:9 ultrawide", false, "11");
+        let frame_cap = entry("60 FPS", true, "22");
+        let coins = entry("Max Coins", false, "33");
+        let make_plan = |mods: Vec<Value>| {
+            json!({
+                "id":"PPSA12345", "version":"01.000.000", "process":"eboot.bin",
+                "mods": mods,
+            })
+        };
+        let write =
+            |doc: &Value| fs::write(&patch, serde_json::to_vec_pretty(doc).unwrap()).unwrap();
+        let original = make_plan(vec![widescreen.clone(), frame_cap.clone(), coins.clone()]);
+        write(&original);
+
+        let cfg = Config {
+            options_dir: options_dir.clone(),
+            import_kyty_settings: false,
+            game_args: vec!["--game-patch".into(), patch.to_string_lossy().into()],
+            ..Config::default()
+        };
+        let launch = inspect(&game).unwrap();
+        let read = || -> (Overrides, Catalog) {
+            let (options, view) = options_view(&cfg, &launch, &AtomicBool::new(false)).unwrap();
+            (options, view.cheats.unwrap())
+        };
+        let (mut draft, initial) = read();
+        assert_eq!(initial.kind(0), ModKind::Mod);
+        assert_eq!(initial.kind(1), ModKind::Mod);
+        assert_eq!(initial.kind(2), ModKind::Cheat);
+        initial.set(&mut draft, 0, Some(true));
+        initial.set(&mut draft, 1, Some(false));
+        draft.screen = Some([3440, 1440]);
+        draft.switches.insert(cattree_core::Switch::Stretch, true);
+
+        // Legacy index-only profiles still migrate when they can prove the base
+        // file is the one used to choose those indices.
+        draft.cheats.as_mut().unwrap().identities.clear();
+        let mut legacy = draft.clone();
+        initial.set(&mut draft, 0, Some(true));
+        assert_eq!(draft.cheats.as_ref().unwrap().identities.len(), 2);
+        game_options::save(&options_dir, &launch.path, &draft).unwrap();
+
+        let lives = entry("Infinite Lives", false, "44");
+        let merged = make_plan(vec![
+            lives.clone(),
+            coins.clone(),
+            frame_cap,
+            widescreen.clone(),
+        ]);
+        write(&merged);
+        let (mut draft, catalog) = read();
+        assert!(catalog.stale(&legacy));
+        assert_eq!(catalog.state(&legacy, 3), None);
+        let mut legacy_launch = launch.clone();
+        legacy_launch.once = Some(legacy.clone());
+        assert!(
+            !preview_command(&cfg, &legacy_launch)
+                .unwrap()
+                .0
+                .get_args()
+                .any(|arg| arg == "--game-patch")
+        );
+        assert!(catalog.discard_stale(&mut legacy));
+        assert!(legacy.cheats.is_none());
+        assert_eq!(legacy.screen, Some([3440, 1440]));
+        assert_eq!(
+            legacy.switches.get(&cattree_core::Switch::Stretch),
+            Some(&true)
+        );
+        legacy_launch.once = Some(legacy);
+        assert!(
+            preview_command(&cfg, &legacy_launch)
+                .unwrap()
+                .0
+                .get_args()
+                .any(|arg| arg == patch.as_os_str())
+        );
+
+        assert!(!catalog.stale(&draft));
+        assert_eq!(catalog.state(&draft, 2), Some(false));
+        assert_eq!(catalog.state(&draft, 3), Some(true));
+        // Toggling a newly imported cheat must not erase the existing mods.
+        catalog.set(&mut draft, 0, Some(true));
+        game_options::save(&options_dir, &launch.path, &draft).unwrap();
+
+        let command = command(&cfg, &launch).unwrap();
+        let generated = command
+            .args()
+            .skip_while(|v| *v != "--game-patch")
+            .nth(1)
+            .unwrap();
+        let data: Value = serde_json::from_slice(&fs::read(generated).unwrap()).unwrap();
+        assert_eq!(data["mods"][0]["enabled"], true);
+        assert_eq!(data["mods"][1]["enabled"], false);
+        assert_eq!(data["mods"][2]["enabled"], false);
+        assert_eq!(data["mods"][3]["enabled"], true);
+        assert_eq!(
+            fs::read(&patch).unwrap(),
+            serde_json::to_vec_pretty(&merged).unwrap()
+        );
+        drop(command);
+
+        // A changed payload under the same name is not the selected patch, and
+        // may not be auto-enabled even when the replacement defaults to on.
+        let changed = make_plan(vec![
+            entry("21:9 ultrawide", true, "99"),
+            coins,
+            lives.clone(),
+        ]);
+        write(&changed);
+        let (draft, catalog) = read();
+        assert!(catalog.stale(&draft));
+        assert!(catalog.needs_review(&draft, 0));
+        assert_eq!(catalog.state(&draft, 0), Some(false));
+        assert_eq!(catalog.state(&draft, 2), Some(true));
+        let mut reviewed = draft.clone();
+        assert!(catalog.discard_stale(&mut reviewed));
+        assert!(!catalog.stale(&reviewed));
+        assert_eq!(catalog.state(&reviewed, 0), Some(false));
+        assert_eq!(catalog.state(&reviewed, 2), Some(true));
+        assert_eq!(reviewed.screen, Some([3440, 1440]));
+        let command = super::command(&cfg, &launch).unwrap();
+        let generated = command
+            .args()
+            .skip_while(|v| *v != "--game-patch")
+            .nth(1)
+            .unwrap();
+        let data: Value = serde_json::from_slice(&fs::read(generated).unwrap()).unwrap();
+        assert_eq!(data["mods"][0]["enabled"], false);
+        assert_eq!(data["mods"][2]["enabled"], true);
+        drop(command);
+
+        // Upstream Replace actually removes the previous mod definitions.
+        // The new compatible plan still launches; no removed mod is resurrected.
+        write(&make_plan(vec![lives]));
+        let command = super::command(&cfg, &launch).unwrap();
+        let generated = command
+            .args()
+            .skip_while(|v| *v != "--game-patch")
+            .nth(1)
+            .unwrap();
+        let data: Value = serde_json::from_slice(&fs::read(generated).unwrap()).unwrap();
+        assert_eq!(data["mods"].as_array().unwrap().len(), 1);
+        assert_eq!(data["mods"][0]["name"], "Infinite Lives");
+        drop(command);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn options_merge_and_one_off_cheats_use_a_copy() {
         let dir = std::env::temp_dir().join(format!("cattree-options-{}", std::process::id()));
         let game = dir.join("Game");

@@ -44,4 +44,11 @@ pub struct Overrides {
 pub struct Cheats {
     pub revision: u64,
     pub states: BTreeMap<usize, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<usize, PatchIdentity>,
+}
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PatchIdentity {
+    pub name: String,
+    pub fingerprint: u64,
 }

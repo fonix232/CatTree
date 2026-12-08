@@ -3,7 +3,7 @@
 CatTree is a controller-first Linux homescreen for an existing
 KytyPS5-Native installation. It scans unpacked games and `.zar` archives,
 shows title artwork, music and local trophies, and lets you edit launch
-settings and version-matched local cheats. It closes the homescreen
+settings and version-matched local mods and cheats. It closes the homescreen
 while a game runs and returns to the same game afterward. No Qt required.
 
 ![CatTree library with SuperTuxKart selected](docs/screenshots/home.webp)
@@ -41,9 +41,9 @@ game shelf to **Play**, **Options**, **Trophies**, **Control Center**, and
 **Input Settings**. Select an entry with Cross / Enter, or click it.
 Back returns to the entry you opened.
 
-- **Options** saves settings per game, plays once, or resets; only matching
-  local cheats can be edited.
-- **Control Center** shows the active controller’s battery when available.
+- **Options** has separate Options, Mods and Cheats pages. Save applies the
+  whole draft, or choose Play Once to try it without saving.
+- The clock and active controller’s reported battery are in the top right.
 - **Input Settings** remaps navigation, Select, Back and title music for
   CatTree only. While playing, the PS button still belongs to Kyty.
 

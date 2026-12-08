@@ -5,3 +5,4 @@ pub mod game_options;
 mod kyty_settings;
 pub mod library;
 pub mod title_media;
+pub mod trophies;

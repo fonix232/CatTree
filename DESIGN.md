@@ -11,8 +11,10 @@ An unpacked title is a folder with `eboot.bin`; an archive ends in
 `.zar`. The normal scan is local and bounded. CatTree does not decompress
 all archives at startup. A background job asks Kyty for the library’s
 visible archive titles and cover art, with the selected title first. The
-backdrop and music come from the selected game only. Local trophies are
-counts from the matching user and title, not a trophy database or PSN sync.
+backdrop and music come from the selected game only. Trophies combine local
+game metadata with the matching Kyty user’s unlock records. When metadata
+is missing, CatTree shows recorded unlock IDs instead. Archive trophy sets
+without local progress can be missing; there is no PSN sync.
 
 The launched command is built in this order:
 
@@ -26,7 +28,10 @@ control. Run `cattree --show-launch-args /games/PPSA12345` for a dry check.
 A path labelled `preview-…` represents a temporary cheat file that is only
 written on actual launch. CatTree only edits a derived copy when local
 cheat metadata matches the game title, installed version and executable.
-It never edits the source or downloads cheats.
+It never edits the source or downloads cheats. Options, Mods and Cheats
+share a draft. To add cheats without replacing existing mods, use **Keep
+other cheats** in Kyty’s importer. A mod removed from Kyty’s file must be
+reimported there.
 
 By default CatTree looks for `Kyty.ini` in
 `~/.local/share/KytyPS5-Native/package` and then `~/.config/Kyty` (or the
@@ -48,6 +53,8 @@ without stretching tiles. `snd0.at9` gets a bounded one-pass preview. Set `title
 the current session. Missing, unsupported, or corrupt media does not
 prevent play. Native ATRAC9 decoding is available via `native-atrac9`;
 FFmpeg is optional for fallback and for builds without the feature.
+Focus loss does not interrupt title music. Text is rasterized at the
+current drawable scale while the UI retains its logical geometry.
 
 The distro session uses standalone Gamescope. It neither changes the
 system’s default session nor configures autologin. No nested desktop
@@ -69,5 +76,6 @@ dedicated hotkeys. The last deliberately used controller supplies prompts;
 if none is present, CatTree shows keyboard controls. Nintendo-style pads default to the physical
 A for Select and B for Back, unless those controller actions are remapped.
 SDL can report estimated battery percentage and whether it is charging, full,
-or discharging. Missing data is shown as unreported, not as zero. CatTree does
+or discharging. The top-right indicator shows available power data beside the
+local clock. Missing data is shown as unreported, not as zero. CatTree does
 not force enhanced HID mode. These settings do not change Kyty guest controls.

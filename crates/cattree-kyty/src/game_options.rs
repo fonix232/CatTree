@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // CatTree overrides are separate from the imported Kyty profile and cheat file.
-use cattree_core::{Cheats, Overrides, Switch};
+use cattree_core::{Cheats, Overrides, PatchIdentity, Switch};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -52,11 +52,19 @@ struct Saved {
     game: PathBuf,
     options: Overrides,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModKind {
+    Mod,
+    Cheat,
+}
+
 pub struct Catalog {
     pub version: String,
     pub mods: Vec<(String, bool)>,
     json: Value,
     revision: u64,
+    identities: Vec<PatchIdentity>,
+    kinds: Vec<ModKind>,
 }
 pub struct OptionsView {
     pub base_screen: [u32; 2],
@@ -216,10 +224,10 @@ impl OptionsView {
 }
 impl Catalog {
     pub fn read(args: &[OsString], meta: &Value, cwd: Option<&Path>) -> Result<Self, &'static str> {
-        let path = Path::new(value(args, PATCH).ok_or("No local Kyty cheat file selected")?);
+        let path = Path::new(value(args, PATCH).ok_or("No local Kyty patch file selected")?);
         let cwd = cwd.unwrap_or(Path::new("."));
-        let buf = read_small(&cwd.join(path)).map_err(|_| "Cannot read the Kyty cheat file")?;
-        let json: Value = serde_json::from_slice(&buf).map_err(|_| "Invalid Kyty cheat JSON")?;
+        let buf = read_small(&cwd.join(path)).map_err(|_| "Cannot read the Kyty patch file")?;
+        let json: Value = serde_json::from_slice(&buf).map_err(|_| "Invalid Kyty patch JSON")?;
         let id = meta["titleId"].as_str().filter(|s| !s.is_empty());
         let a = meta["contentVersion"].as_str().filter(|s| !s.is_empty());
         let b = meta["appVersion"].as_str().filter(|s| !s.is_empty());
@@ -233,7 +241,7 @@ impl Catalog {
             .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
             || json["version"].as_str() != Some(game_version)
         {
-            return Err("Cheat file does not match installed title and version");
+            return Err("Patch file does not match installed title and version");
         }
         let executable = value(args, "--game")
             .map(Path::new)
@@ -247,7 +255,7 @@ impl Catalog {
             .as_str()
             .is_some_and(|s| s.eq_ignore_ascii_case(executable))
         {
-            return Err("Cheat file is for a different game executable");
+            return Err("Patch file is for a different game executable");
         }
         let valid_hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
         let valid_entry = |entry: &Value| {
@@ -272,23 +280,44 @@ impl Catalog {
         let mods = json["mods"]
             .as_array()
             .filter(|m| !m.is_empty() && m.len() <= 256)
-            .ok_or("No supported cheat entries")?;
+            .ok_or("No supported patch entries")?;
         let mut rows = Vec::with_capacity(mods.len());
+        let mut kinds = Vec::with_capacity(mods.len());
+        let mut identities = Vec::with_capacity(mods.len());
         for m in mods {
             if !m["memory"]
                 .as_array()
                 .is_some_and(|entries| entries.iter().all(valid_entry))
             {
-                return Err("Invalid cheat entry data");
+                return Err("Invalid patch entry data");
             }
             let name = m["name"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
-                .ok_or("Invalid cheat entry name")?;
+                .ok_or("Invalid patch entry name")?;
             let enabled = match m.get("enabled") {
-                Some(value) => value.as_bool().ok_or("Invalid cheat enabled flag")?,
+                Some(value) => value.as_bool().ok_or("Invalid patch enabled flag")?,
                 None => true, // Kyty defaults missing enabled to true.
             };
+            kinds.push(classify(m, name));
+            let mut content = m.clone();
+            content
+                .as_object_mut()
+                .expect("validated patch entry")
+                .remove("enabled");
+            // Preserve a choice only for the same record on the same title/build.
+            // serde_json object keys are sorted, so reformatting doesn't affect this.
+            let key_data = serde_json::to_vec(&(
+                id.unwrap_or_default().to_ascii_uppercase(),
+                game_version,
+                executable.to_ascii_lowercase(),
+                content,
+            ))
+            .map_err(|_| "Invalid patch entry data")?;
+            identities.push(PatchIdentity {
+                name: name.trim().to_ascii_lowercase(),
+                fingerprint: key(&key_data),
+            });
             rows.push((
                 name.chars().filter(|c| !c.is_control()).take(150).collect(),
                 enabled,
@@ -299,42 +328,150 @@ impl Catalog {
             mods: rows,
             json,
             revision: key(&buf),
+            identities,
+            kinds,
+        })
+    }
+    pub fn kind(&self, i: usize) -> ModKind {
+        self.kinds.get(i).copied().unwrap_or(ModKind::Cheat)
+    }
+    fn match_choice(&self, cheats: &Cheats, i: usize) -> Option<bool> {
+        if cheats.revision == self.revision {
+            return cheats.states.get(&i).copied();
+        }
+        let identity = self.identities.get(i)?;
+        if self
+            .identities
+            .iter()
+            .filter(|entry| *entry == identity)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        let mut matches = cheats
+            .identities
+            .iter()
+            .filter(|(_, entry)| *entry == identity);
+        let (&previous, _) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        cheats.states.get(&previous).copied()
+    }
+    fn safe_choice(&self, cheats: &Cheats, i: usize) -> Option<bool> {
+        self.match_choice(cheats, i).or_else(|| {
+            // If the payload of a chosen row changed, don't activate its
+            // replacement just because the new file defaults it to on.
+            let current = self.identities.get(i)?;
+            (cheats.revision != self.revision
+                && cheats
+                    .identities
+                    .values()
+                    .any(|old| old.name == current.name))
+            .then_some(false)
         })
     }
     pub fn state(&self, options: &Overrides, i: usize) -> Option<bool> {
-        options
-            .cheats
-            .as_ref()
-            .filter(|c| c.revision == self.revision)?
-            .states
-            .get(&i)
-            .copied()
+        self.safe_choice(options.cheats.as_ref()?, i)
     }
-    pub fn set(&self, options: &mut Overrides, i: usize, state: Option<bool>) {
-        let cheats = options.cheats.get_or_insert_with(|| Cheats {
+    pub fn needs_review(&self, options: &Overrides, i: usize) -> bool {
+        options.cheats.as_ref().is_some_and(|cheats| {
+            self.match_choice(cheats, i).is_none() && self.safe_choice(cheats, i).is_some()
+        })
+    }
+    fn rebased(&self, previous: Option<&Cheats>) -> Cheats {
+        let mut choices = Cheats {
             revision: self.revision,
             states: BTreeMap::new(),
-        });
-        if cheats.revision != self.revision {
-            *cheats = Cheats {
-                revision: self.revision,
-                states: BTreeMap::new(),
-            };
+            identities: BTreeMap::new(),
+        };
+        if let Some(previous) = previous {
+            for (index, identity) in self.identities.iter().enumerate() {
+                if let Some(enabled) = self.safe_choice(previous, index) {
+                    choices.states.insert(index, enabled);
+                    choices.identities.insert(index, identity.clone());
+                }
+            }
         }
-        if let Some(state) = state {
-            cheats.states.insert(i, state);
+        choices
+    }
+    /// Explicitly accept the current validated Kyty file, keeping choices
+    /// which still match. Resolution and other launch switches are untouched.
+    pub fn discard_stale(&self, options: &mut Overrides) -> bool {
+        if !self.stale(options) {
+            return false;
+        }
+        let choices = self.rebased(options.cheats.as_ref());
+        options.cheats = (!choices.states.is_empty()).then_some(choices);
+        true
+    }
+    pub fn set(&self, options: &mut Overrides, i: usize, state: Option<bool>) {
+        let Some(identity) = self.identities.get(i) else {
+            return;
+        };
+        let mut choices = self.rebased(options.cheats.as_ref());
+        if let Some(enabled) = state {
+            choices.states.insert(i, enabled);
+            choices.identities.insert(i, identity.clone());
         } else {
-            cheats.states.remove(&i);
+            choices.states.remove(&i);
+            choices.identities.remove(&i);
         }
-        if cheats.states.is_empty() {
-            options.cheats = None;
-        }
+        options.cheats = (!choices.states.is_empty()).then_some(choices);
     }
     pub fn stale(&self, options: &Overrides) -> bool {
-        options
-            .cheats
-            .as_ref()
-            .is_some_and(|c| c.revision != self.revision)
+        options.cheats.as_ref().is_some_and(|cheats| {
+            cheats.revision != self.revision
+                && (0..self.identities.len())
+                    .filter(|&i| self.match_choice(cheats, i).is_some())
+                    .count()
+                    < cheats.states.len()
+        })
+    }
+}
+
+fn classify(entry: &Value, name: &str) -> ModKind {
+    for key in ["kind", "type"] {
+        match entry[key].as_str().map(str::to_ascii_lowercase).as_deref() {
+            Some("mod" | "patch") => return ModKind::Mod,
+            Some("cheat") => return ModKind::Cheat,
+            _ => {}
+        }
+    }
+    // Kyty's combined GoldHEN file has no per-row provenance after import.
+    // This fallback only controls where a toggle is displayed.
+    let name = name.to_ascii_lowercase();
+    if [
+        "21:9",
+        "32:9",
+        "16:10",
+        "widescreen",
+        "ultrawide",
+        "aspect ratio",
+        "fps",
+        "frame cap",
+        "framerate",
+        "frame rate",
+        "frame-limit",
+        "delta time",
+        "deltatime",
+        "render",
+        "resolution",
+        "graphics",
+        "stability",
+        "compatibility",
+        "shader",
+        "texture",
+        "mip bias",
+        "lod x",
+    ]
+    .iter()
+    .any(|hint| name.contains(hint))
+    {
+        ModKind::Mod
+    } else {
+        ModKind::Cheat
     }
 }
 
@@ -368,13 +505,24 @@ pub(crate) fn apply(
         }
     }
     if let Some(cheats) = &options.cheats {
-        if let Some(c) = patch.filter(|c| c.revision == cheats.revision) {
+        if let Some(c) =
+            patch.filter(|c| c.revision == cheats.revision || !cheats.identities.is_empty())
+        {
             let mut json = c.json.clone();
-            for (&i, &enabled) in &cheats.states {
-                let entry = json["mods"]
-                    .get_mut(i)
-                    .ok_or_else(|| invalid("invalid CatTree cheat index"))?;
-                entry["enabled"] = Value::Bool(enabled);
+            let mut overrides = false;
+            for i in 0..c.mods.len() {
+                if let Some(enabled) = c.safe_choice(cheats, i) {
+                    json["mods"][i]["enabled"] = Value::Bool(enabled);
+                    overrides = true;
+                }
+            }
+            if materialize && c.stale(options) {
+                eprintln!(
+                    "CatTree: changed or missing patch selections were not applied; review Mods and Cheats."
+                );
+            }
+            if !overrides {
+                return Ok(None); // The validated current Kyty plan is still usable.
             }
             let buf = serde_json::to_vec(&json)?;
             let dir = root.join("generated");
@@ -386,11 +534,12 @@ pub(crate) fn apply(
             let preview = dir.join(format!("preview-{:016x}.json", key(&buf)));
             replace(args, PATCH, true, Some(preview.as_os_str()));
         } else {
-            // Stale choices do not silently enable the underlying cheats.
+            // A mismatched title, or legacy indices from an unrelated revision,
+            // cannot safely identify the intended patch choices.
             replace(args, PATCH, true, None);
             if materialize {
                 eprintln!(
-                    "CatTree: skipped the changed or unverified cheat file; review Game Options."
+                    "CatTree: skipped the changed or unverified patch file; review Mods and Cheats."
                 );
             }
         }
