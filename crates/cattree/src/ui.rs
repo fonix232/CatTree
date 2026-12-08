@@ -5,6 +5,7 @@ use crate::{
     input_settings::{self, DEVICES, InputSettings},
 };
 mod hud;
+mod icons;
 mod input_view;
 mod layout;
 mod tiles;
@@ -55,6 +56,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Typeface<'a> {
     font: Font,
     labels: HashMap<(String, u16), Texture<'a>>,
+    icons: icons::Cache<'a>,
     pixel_scale: f32,
 }
 impl<'a> Typeface<'a> {
@@ -66,12 +68,14 @@ impl<'a> Typeface<'a> {
         Ok(Self {
             font,
             labels: HashMap::new(),
+            icons: icons::Cache::default(),
             pixel_scale: 1.0,
         })
     }
     fn set_pixel_scale(&mut self, scale: f32) {
         if self.pixel_scale != scale {
             self.labels.clear();
+            self.icons.clear();
             self.pixel_scale = scale;
         }
     }

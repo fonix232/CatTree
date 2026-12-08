@@ -125,24 +125,6 @@ fn button_glyph(button: Button, label: Option<ButtonLabel>) -> Option<Glyph> {
     }
 }
 
-const ICON: u32 = 22;
-const ICON_INK: Color = Color::RGB(228, 239, 255);
-const ICON_BG: Color = Color::RGB(43, 61, 87);
-const ICON_EDGE: Color = Color::RGB(108, 139, 179);
-
-// Keep icons geometric at every render scale; circle diameters are small.
-fn disc(c: &mut Screen, center: (i32, i32), radius: i32, color: Color) -> Result<()> {
-    for y in -radius..=radius {
-        let x = ((radius * radius - y * y) as f32).sqrt().floor() as i32;
-        fill(
-            c,
-            Rect::new(center.0 - x, center.1 + y, (2 * x + 1) as u32, 1),
-            color,
-        )?;
-    }
-    Ok(())
-}
-
 fn draw_glyph<'a>(
     c: &mut Screen,
     tc: &'a Creator,
@@ -150,88 +132,50 @@ fn draw_glyph<'a>(
     pos: (i32, i32),
     glyph: &Glyph,
 ) -> Result<i32> {
+    use icons::{Icon, Mark, SIDE};
     let (x, y) = pos;
-    let mid = (x + 11, y + 11);
+    let icon = match glyph {
+        Glyph::Face(label) => Icon::Face(match label {
+            ButtonLabel::Cross => Mark::Cross,
+            ButtonLabel::Circle => Mark::Circle,
+            ButtonLabel::Square => Mark::Square,
+            ButtonLabel::Triangle => Mark::Triangle,
+            _ => Mark::None,
+        }),
+        Glyph::Positional(button) => Icon::Positional(match button {
+            Button::North => 0,
+            Button::East => 1,
+            Button::South => 2,
+            _ => 3,
+        }),
+        Glyph::Dpad(arms) => Icon::Dpad(*arms),
+        Glyph::Cap(label) => {
+            Icon::Keycap((text_width(text, label, 12) + 12).max(SIDE as i32) as u32)
+        }
+    };
+    text.icons.draw(c, tc, icon, pos, text.pixel_scale)?;
     match glyph {
-        Glyph::Face(label) => {
-            disc(c, mid, 10, ICON_EDGE)?;
-            disc(c, mid, 9, ICON_BG)?;
-            c.set_draw_color(ICON_INK);
-            match label {
-                ButtonLabel::Cross => {
-                    for delta in [0, 1] {
-                        c.draw_line((x + 7 + delta, y + 7), (x + 14 + delta, y + 14))?;
-                        c.draw_line((x + 14 + delta, y + 7), (x + 7 + delta, y + 14))?;
-                    }
-                }
-                ButtonLabel::Circle => {
-                    disc(c, mid, 5, ICON_INK)?;
-                    disc(c, mid, 3, ICON_BG)?;
-                }
-                ButtonLabel::Square => {
-                    fill(c, Rect::new(x + 6, y + 6, 11, 11), ICON_INK)?;
-                    fill(c, Rect::new(x + 8, y + 8, 7, 7), ICON_BG)?;
-                }
-                ButtonLabel::Triangle => {
-                    for delta in [0, 1] {
-                        c.draw_line((x + 11, y + 6 + delta), (x + 6, y + 15 + delta))?;
-                        c.draw_line((x + 11, y + 6 + delta), (x + 16, y + 15 + delta))?;
-                        c.draw_line((x + 6, y + 15 + delta), (x + 16, y + 15 + delta))?;
-                    }
-                }
-                ButtonLabel::Unknown => {}
-                letter => {
-                    text.draw(
-                        c,
-                        tc,
-                        label_text(*letter),
-                        14,
-                        (x + 6, y + 4),
-                        (228, 239, 255),
-                    )?;
-                }
-            }
-        }
-        Glyph::Positional(button) => {
-            for (candidate, dx, dy) in [
-                (Button::North, 0, -6),
-                (Button::East, 6, 0),
-                (Button::South, 0, 6),
-                (Button::West, -6, 0),
-            ] {
-                disc(
-                    c,
-                    (mid.0 + dx, mid.1 + dy),
-                    3,
-                    if candidate == *button {
-                        ICON_INK
-                    } else {
-                        ICON_EDGE
-                    },
-                )?;
-            }
-        }
-        Glyph::Dpad(arms) => {
-            fill(c, Rect::new(x + 7, y + 1, 8, 20), ICON_EDGE)?;
-            fill(c, Rect::new(x + 1, y + 7, 20, 8), ICON_EDGE)?;
-            fill(c, Rect::new(x + 8, y + 2, 6, 18), ICON_BG)?;
-            fill(c, Rect::new(x + 2, y + 8, 18, 6), ICON_BG)?;
-            for (mask, dx, dy) in [(1, 9, 3), (2, 15, 9), (4, 9, 15), (8, 3, 9)] {
-                if arms & mask != 0 {
-                    fill(c, Rect::new(x + dx, y + dy, 4, 4), ICON_INK)?;
-                }
-            }
+        Glyph::Face(
+            label @ (ButtonLabel::A | ButtonLabel::B | ButtonLabel::X | ButtonLabel::Y),
+        ) => {
+            text.draw(
+                c,
+                tc,
+                label_text(*label),
+                14,
+                (x + 6, y + 4),
+                (228, 239, 255),
+            )?;
         }
         Glyph::Cap(label) => {
-            let width = (text_width(text, label, 12) + 12).max(22) as u32;
-            fill(c, Rect::new(x, y + 1, width, 20), ICON_BG)?;
-            c.set_draw_color(ICON_EDGE);
-            c.draw_rect(Rect::new(x, y + 1, width, 20))?;
             text.draw(c, tc, label, 12, (x + 6, y + 5), (228, 239, 255))?;
-            return Ok(width as i32);
+            if let Icon::Keycap(width) = icon {
+                return Ok(width as i32);
+            }
         }
+        _ => {}
     }
-    Ok(ICON as i32)
+    Ok(SIDE as i32)
 }
 
 fn text_width(text: &Typeface<'_>, value: &str, size: u16) -> i32 {

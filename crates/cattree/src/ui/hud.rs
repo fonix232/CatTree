@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Creator, Result, Screen, Typeface, fill};
+use super::{Creator, Result, Screen, Typeface, fill, icons::Icon};
 use crate::controllers::{Battery, BatteryState, ControllerStatus};
 use sdl3::{
     pixels::Color,
@@ -105,19 +105,13 @@ pub(super) fn draw<'a>(
         Some(_) => (134, 199, 255),
         None => pale,
     };
-    let color = Color::RGB(ink.0, ink.1, ink.2);
-    let body = Rect::new(x + 10, HEADER_TOP + 10, 26, 13);
-    c.set_draw_color(color);
-    c.draw_rect(body)?;
-    fill(c, Rect::new(body.right(), body.y() + 4, 2, 5), color)?;
-    if let Some(percent) = battery.and_then(|b| b.percent).filter(|p| *p != 0) {
-        let fill_width = (22 * u32::from(percent.min(100))).div_ceil(100);
-        fill(
-            c,
-            Rect::new(body.x() + 2, body.y() + 2, fill_width, 9),
-            color,
-        )?;
-    }
+    text.icons.draw(
+        c,
+        tc,
+        Icon::Battery(battery.and_then(|b| b.percent), [ink.0, ink.1, ink.2]),
+        (x + 10, HEADER_TOP + 9),
+        text.pixel_scale,
+    )?;
     text.draw(
         c,
         tc,
