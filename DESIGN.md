@@ -9,9 +9,10 @@ homescreen retaining textures, audio streams or controller handles.
 
 An unpacked title is a folder with `eboot.bin`; an archive ends in
 `.zar`. The normal scan is local and bounded. CatTree does not decompress
-all archives at startup; it asks Kyty for selected archive metadata or
-assets on demand. Local trophies are counts from the matching user and
-title, not a trophy database or PSN sync.
+all archives at startup. A background job asks Kyty for the library’s
+visible archive titles and cover art, with the selected title first. The
+backdrop and music come from the selected game only. Local trophies are
+counts from the matching user and title, not a trophy database or PSN sync.
 
 The launched command is built in this order:
 
@@ -40,8 +41,9 @@ Reset or Save deliberately; the file is not silently overwritten.
 
 ## Media and session
 
-CatTree uses `pic0.png`, with DDS and `pic1` alternatives, and gives
-`snd0.at9` a bounded one-pass preview. Set `title_music` or
+CatTree uses `icon0.png` or `icon0.dds` for covers. The backdrop uses
+`pic0.png`, with DDS and `pic1` alternatives. Artwork fills the window
+without stretching tiles. `snd0.at9` gets a bounded one-pass preview. Set `title_music` or
 `title_music_volume` (0–100, default 30) in configuration; **M** toggles
 the current session. Missing, unsupported, or corrupt media does not
 prevent play. Native ATRAC9 decoding is available via `native-atrac9`;

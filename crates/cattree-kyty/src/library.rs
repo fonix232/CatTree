@@ -113,26 +113,63 @@ fn walk(path: &Path, depth: u8, paths: &mut BTreeSet<PathBuf>, budget: &mut usiz
         }
     }
 }
+fn package_title_id(stem: &str) -> Option<&str> {
+    let (issuer, content) = stem.split_once('-')?;
+    let issuer = issuer.as_bytes();
+    if issuer.len() != 6
+        || !issuer[..2].iter().all(u8::is_ascii_alphabetic)
+        || !issuer[2..].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let (id, tail) = content.split_once("_00-")?;
+    let digits = id.get(4..)?;
+    (id.get(..4)?.eq_ignore_ascii_case("PPSA")
+        && digits.len() == 5
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && !tail.is_empty())
+    .then_some(id)
+}
+
+fn nonblank(title: &serde_json::Value) -> Option<&str> {
+    title.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn locale_name(meta: &serde_json::Value) -> Option<&str> {
+    let localized = &meta["localizedParameters"];
+    localized["defaultLanguage"]
+        .as_str()
+        .and_then(|lang| nonblank(&localized[lang]["titleName"]))
+        .or_else(|| nonblank(&localized["en-US"]["titleName"]))
+        .or_else(|| nonblank(&meta["titleName"]))
+        .or_else(|| {
+            localized
+                .as_object()?
+                .values()
+                .find_map(|entry| nonblank(&entry["titleName"]))
+        })
+}
+
 fn title_id(path: &Path, meta: &serde_json::Value) -> String {
     let stem = path
         .file_stem()
         .and_then(|x| x.to_str())
         .unwrap_or("Unknown game");
-    meta["titleId"]
-        .as_str()
-        .filter(|s| valid_id(s))
-        .unwrap_or_else(|| {
-            if let Some(prefix) = stem.get(..9) {
-                let bytes = prefix.as_bytes();
-                if bytes[..4].iter().all(u8::is_ascii_alphabetic)
-                    && bytes[4..].iter().all(u8::is_ascii_digit)
-                {
-                    return prefix;
-                }
-            }
-            stem
-        })
-        .to_owned()
+    if let Some(id) = meta["titleId"].as_str().filter(|s| valid_id(s)) {
+        return id.to_owned();
+    }
+    if let Some(id) = package_title_id(stem) {
+        return id.to_ascii_uppercase();
+    }
+    if let Some(prefix) = stem.get(..9) {
+        let bytes = prefix.as_bytes();
+        if bytes[..4].iter().all(u8::is_ascii_alphabetic)
+            && bytes[4..].iter().all(u8::is_ascii_digit)
+        {
+            return prefix.to_owned();
+        }
+    }
+    stem.to_owned()
 }
 pub fn inspect(path: &Path) -> io::Result<Launch> {
     let path = fs::canonicalize(path)?;
@@ -160,19 +197,11 @@ pub fn scan(cfg: &Config) -> Vec<Game> {
                 .unwrap_or("Unknown game");
             let meta = read_meta(&path);
             let id = title_id(&path, &meta);
-            let localized = meta["localizedParameters"]["defaultLanguage"]
-                .as_str()
-                .unwrap_or("en-US");
             let name = cfg
                 .titles
                 .get(&id)
                 .and_then(|x| x.name.clone())
-                .or_else(|| {
-                    meta["localizedParameters"][localized]["titleName"]
-                        .as_str()
-                        .map(str::to_owned)
-                })
-                .or_else(|| meta["titleName"].as_str().map(str::to_owned))
+                .or_else(|| locale_name(&meta).map(str::to_owned))
                 .unwrap_or_else(|| stem.to_owned());
             let art = cfg
                 .titles
@@ -212,6 +241,44 @@ fn archive_meta(
         crate::title_media::asset(game, &cfg.emulator, "sce_sys/param.json", 1024 * 1024, stop)?;
     serde_json::from_slice(&data).ok()
 }
+pub struct TitleDetails {
+    pub id: String,
+    pub name: Option<String>,
+    pub artwork: Option<PathBuf>,
+    pub trophies: Vec<(u32, usize)>,
+}
+
+/// Resolve a visible archive's identity without opening archives during the scan.
+pub fn title_details(
+    cfg: &Config,
+    launch: &Launch,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Option<TitleDetails> {
+    if !archive(&launch.path) {
+        return None;
+    }
+    let meta = archive_meta(cfg, &launch.path, stop)?;
+    if !meta.is_object() {
+        return None;
+    }
+    let id = title_id(&launch.path, &meta);
+    let primary = cfg.titles.get(&id);
+    let fallback = cfg.titles.get(&launch.id);
+    let settings = Settings::load(cfg).unwrap_or_default();
+    let profiles = settings.profiles(&cfg.game_dirs);
+    Some(TitleDetails {
+        trophies: trophy_counts(cfg, &id, profiles.user_id(cfg, &launch.path)),
+        id,
+        name: primary
+            .and_then(|t| t.name.clone())
+            .or_else(|| fallback.and_then(|t| t.name.clone()))
+            .or_else(|| locale_name(&meta).map(str::to_owned)),
+        artwork: primary
+            .and_then(|t| t.artwork.clone())
+            .or_else(|| fallback.and_then(|t| t.artwork.clone())),
+    })
+}
+
 fn base_args(
     cfg: &Config,
     launch: &Launch,
@@ -350,6 +417,91 @@ fn build_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visible_archive_reads_localized_title_and_cover_without_reading_whole_archive() {
+        use std::{os::unix::fs::PermissionsExt, sync::atomic::AtomicBool};
+
+        let dir =
+            std::env::temp_dir().join(format!("cattree-archive-title-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let game = dir.join("EP1004-PPSA38500_00-SYNTHETICTEST-A0102.zar");
+        fs::File::create(&game)
+            .unwrap()
+            .set_len(20 * 1024 * 1024 * 1024)
+            .unwrap();
+        fs::write(
+            dir.join("param.json"),
+            r#"{"titleId":"PPSA38500","localizedParameters":{"defaultLanguage":"pt-BR","pt-BR":{"titleName":"  Corrida Lunar  "}}}"#,
+        )
+        .unwrap();
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([2, 210, 110, 255]))
+            .save(dir.join("embedded.png"))
+            .unwrap();
+        let emulator = dir.join("kyty-mock");
+        fs::write(
+            &emulator,
+            r#"#!/bin/sh
+set -eu
+[ "$1" = --zar-cat ] && [ -f "$2" ] || exit 2
+dir=${2%/*}
+printf '%s\n' "$3" >> "$dir/calls"
+case "$3" in
+  sce_sys/param.json) cat "$dir/param.json" ;;
+  sce_sys/icon0.png) cat "$dir/embedded.png" ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&emulator, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cfg = Config {
+            game_dirs: vec![dir.clone()],
+            emulator: emulator.clone(),
+            import_kyty_settings: false,
+            trophy_root: dir.clone(),
+            ..Config::default()
+        };
+        let games = scan(&cfg);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].launch.id, "PPSA38500");
+        assert!(!dir.join("calls").exists(), "cold scan must not start Kyty");
+        assert!(package_title_id("backup-EP1004-PPSA38500_00-SYNTHETICTEST").is_none());
+        let flag = AtomicBool::new(false);
+        let details = title_details(&cfg, &games[0].launch, &flag).unwrap();
+        assert_eq!(details.id, "PPSA38500");
+        assert_eq!(details.name.as_deref(), Some("Corrida Lunar"));
+        let cover = crate::title_media::cover(&game, &emulator, &flag).unwrap();
+        assert_eq!(*cover.get_pixel(0, 0), image::Rgba([2, 210, 110, 255]));
+        assert_eq!(
+            fs::read_to_string(dir.join("calls")).unwrap(),
+            "sce_sys/param.json\nsce_sys/icon0.png\n",
+        );
+        cfg.titles.insert(
+            "PPSA38500".into(),
+            Title {
+                name: Some("My override".into()),
+                artwork: Some(dir.join("custom.png")),
+                ..Title::default()
+            },
+        );
+        let details = title_details(&cfg, &games[0].launch, &flag).unwrap();
+        assert_eq!(details.name.as_deref(), Some("My override"));
+        assert_eq!(details.artwork, Some(dir.join("custom.png")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn another_localized_name_can_fill_an_absent_default() {
+        let meta = serde_json::json!({
+            "localizedParameters": {
+                "defaultLanguage": "en-US",
+                "en-US": { "titleName": " " },
+                "ja-JP": { "titleName": "月面レース" },
+            }
+        });
+        assert_eq!(locale_name(&meta), Some("月面レース"));
+    }
+
     #[test]
     fn scan_and_launch_keep_identity_and_profile() {
         let dir = std::env::temp_dir().join(format!("kyty-home-test-{}", std::process::id()));
