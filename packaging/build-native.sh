@@ -23,13 +23,22 @@ case "$kind" in
         ;;
     fedora) dnf install -y cargo rust gcc rpm-build cpio diffutils findutils gzip tar python3 SDL3-devel desktop-file-utils pkgconf-pkg-config ;;
     arch)
+        pacman_download_flags=()
         if [ "$asset_arch" = arm64 ]; then
             ( . /etc/os-release; [ "${ID:-}" = archarm ] ) ||
                 { echo 'ARM packages must be built on Arch Linux ARM, not another distro.' >&2; exit 2; }
             pacman-key --init
             pacman-key --populate archlinuxarm
+            # Hosted Docker can reject pacman's nested Landlock ruleset.
+            # Keep download-user and package-signature checks unchanged.
+            if pacman -Q --disable-sandbox-filesystem pacman >/dev/null 2>&1; then
+                pacman_download_flags+=(--disable-sandbox-filesystem)
+            elif pacman -Q --disable-sandbox pacman >/dev/null 2>&1; then
+                # Pacman 7.0 lacks the per-sandbox switches.
+                pacman_download_flags+=(--disable-sandbox)
+            fi
         fi
-        pacman -Syu --noconfirm --needed base-devel rust sdl3 desktop-file-utils pkgconf python
+        pacman "${pacman_download_flags[@]}" -Syu --noconfirm --needed base-devel rust sdl3 desktop-file-utils pkgconf python
         ;;
 
     *) printf 'Unknown package target: %s\n' "$kind" >&2; exit 2 ;;
