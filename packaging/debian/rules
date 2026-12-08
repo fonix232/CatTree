@@ -1,6 +1,6 @@
 #!/usr/bin/make -f
 %:
-	dh $@
+	dh $@ --without autoreconf
 
 override_dh_auto_build:
 	sh packaging/cargo.sh build
@@ -11,6 +11,10 @@ override_dh_auto_test:
 
 override_dh_auto_clean:
 	rm -rf target
+
+override_dh_clean:
+	# Cargo verifies every vendored file, including upstream Cargo.toml.orig.
+	dh_clean -Xvendor/
 
 override_dh_auto_install:
 	sh packaging/install.sh debian/cattree target/release/cattree
