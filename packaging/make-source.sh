@@ -18,17 +18,17 @@ cp -p Cargo.toml Cargo.lock ./*.md LICENSE config.example.json "$stage/$name/"
 cp -a crates assets docs packaging .github "$stage/$name/"
 archive=$name
 if [ -n "$alpha" ]; then
-    archive="$name-alpha.$alpha"
+    archive="${name}a$alpha"
     recipes="$stage/$name/packaging"
     printf '%s\n' "$alpha" > "$recipes/alpha-release"
     # Debian's tilde, RPM's pre-stable release, and Arch's lower pkgrel
     # all upgrade cleanly to the unchanged stable versions.
     sed -i "1s/-1)/~alpha.$alpha-1)/" "$recipes/debian/changelog"
     sed -i -e "s/^Release: .*/Release:        0.alpha.$alpha.1%{?dist}/" \
-        -e "s/^Source0: .*/Source0:        %{name}-%{version}-alpha.$alpha.tar.gz/" \
+        -e "s/^Source0: .*/Source0:        %{name}-%{version}a$alpha.tar.gz/" \
         "$recipes/fedora/cattree.spec"
     sed -i -e "s/^pkgrel=.*/pkgrel=0.$alpha/" \
-        -e "s/\.tar\.gz\"/\-alpha.$alpha.tar.gz\"/" "$recipes/arch/PKGBUILD"
+        -e "s/\.tar\.gz\"/a$alpha.tar.gz\"/" "$recipes/arch/PKGBUILD"
 fi
 # cargo vendor emits the source-replacement configuration; keep paths relative.
 (cd "$stage/$name"; cargo vendor --locked vendor > .cargo/config.toml)

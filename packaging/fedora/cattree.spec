@@ -5,7 +5,7 @@ Release:        1%{?dist}
 Summary:        Controller-first homescreen and Gamescope session for Kyty
 License:        GPL-3.0-or-later AND Bitstream-Vera
 Source0:        %{name}-%{version}.tar.gz
-ExclusiveArch:  x86_64
+ExclusiveArch:  x86_64 aarch64
 
 BuildRequires:  cargo >= 1.90
 BuildRequires:  rust >= 1.90

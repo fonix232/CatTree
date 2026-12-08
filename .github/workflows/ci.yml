@@ -6,9 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       packages:
-        description: Build and smoke-test all four package formats
+        description: Build and smoke-test every architecture and package format
         type: boolean
         default: false
+      alpha:
+        description: Alpha number for the package preflight
+        type: string
+        required: true
+        default: '1'
 permissions:
   contents: read
 jobs:
@@ -41,3 +46,5 @@ jobs:
   packages:
     if: github.event_name == 'workflow_dispatch' && inputs.packages
     uses: ./.github/workflows/packages.yml
+    with:
+      alpha: ${{ inputs.alpha }}
