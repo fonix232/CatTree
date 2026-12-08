@@ -1,7 +1,9 @@
 # Linux packaging
 
-CatTree builds for x86-64 Linux as an AppImage, a Debian 13 package, a Fedora
-45 package, or an Arch package usable on Arch/CachyOS. The distro packages
+CatTree builds for x86-64 (`amd64`) and AArch64 (`arm64`) Linux as an
+AppImage, a Debian 13 package, a Fedora 45 package, or an Arch package. The
+x86-64 Arch package targets Arch/CachyOS; the AArch64 package targets true
+Arch Linux ARM. The distro packages
 install a normal desktop launcher and an optional **CatTree** graphical login
 session. The AppImage is a desktop application and does not alter login
 sessions. Kyty is installed separately.
@@ -25,8 +27,10 @@ Run `sh packaging/make-source.sh /path/to/build-inputs` with Python 3 and
 Cargo. This creates the versioned, vendored source input shared by the
 recipes. To reproduce an alpha input, pass its sequence number as the
 second argument, e.g. `sh packaging/make-source.sh /path/to/build-inputs 1`.
-Use the packaging files from inside that generated archive so the
-prerelease metadata and source filename match. Build with the target
+The CLI and download filenames use `2026.12.0a1` for alpha 1. Native package
+metadata uses each package manager’s prerelease ordering, so the eventual
+stable version upgrades cleanly. Use recipes from inside the matching
+vendored archive. Build with the target
 distro's toolchain rather than unpacking a package for another distribution. Release builds use Rust 1.94+ and export
 `CATTREE_NATIVE_ATRAC9=1` so supported title music plays without FFmpeg;
 FFmpeg with ATRAC9 support is an optional fallback. Set the flag to `0` or
@@ -35,14 +39,16 @@ omit it for an FFmpeg-only build.
 - **Debian 13:** install `build-essential debhelper pkgconf libsdl3-dev`
   and a matching Cargo/Rust pair from trixie-backports. Unpack the vendored
   source, copy `packaging/debian` to `debian`, and run
-  `dpkg-buildpackage -b -us -uc`. Install with `sudo apt install ./cattree_*_amd64.deb`.
+  `dpkg-buildpackage -b -us -uc`. Install the produced native package with `sudo apt install ./cattree_*.deb`.
 - **Fedora 45:** install `rpm-build gcc rust cargo SDL3-devel pkgconf-pkg-config`.
   Run `rpmbuild -bb --define "_sourcedir /path/to/build-inputs" packaging/fedora/cattree.spec`.
   Install with `sudo dnf install ./cattree-*.rpm`.
-- **Arch/CachyOS:** copy `packaging/arch/PKGBUILD` beside the vendored archive,
+- **Arch/CachyOS and Arch Linux ARM:** copy `packaging/arch/PKGBUILD` beside the vendored archive,
   install `base-devel rust sdl3 pkgconf`, and run `makepkg -s` as a normal user.
-  Install with `sudo pacman -U ./cattree-*.pkg.tar.zst`.
-- **AppImage:** on Ubuntu 24.04 x86-64, install the build dependencies listed
+  Install with `sudo pacman -U ./cattree-*.pkg.tar.zst`. CI imports the
+  signed [Arch Linux ARM root filesystem](https://archlinuxarm.org/platforms/armv8/generic)
+  on a native AArch64 runner; it does not reuse an x86-64 Arch image.
+- **AppImage:** on native Ubuntu 24.04 x86-64 or AArch64, install the build dependencies listed
   in [the workflow](../.github/workflows/packages.yml). Unpack the vendored
   archive and run `sh packaging/appimage/build.sh /path/to/artifacts`. It
   builds and statically links SDL3, pins the packaging tools, and smoke-tests

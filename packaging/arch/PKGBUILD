@@ -2,7 +2,7 @@ pkgname=cattree
 pkgver=2026.12.0
 pkgrel=1
 pkgdesc='Controller-first Kyty homescreen and standalone Gamescope login session'
-arch=('x86_64')
+arch=('x86_64' 'aarch64')
 license=('GPL-3.0-or-later' 'Bitstream-Vera')
 depends=('glibc' 'gcc-libs' 'sdl3')
 optdepends=('gamescope: standalone graphical login session'
@@ -10,7 +10,7 @@ optdepends=('gamescope: standalone graphical login session'
             'ffmpeg: title music fallback')
 makedepends=('cargo' 'pkgconf')
 options=('!lto' '!debug')
-source=("$pkgname-$pkgver.tar.gz")
+source=("$pkgname-${pkgver}.tar.gz")
 # A local source archive. Use updpkgsums to pin the archive before sharing a recipe.
 sha256sums=('SKIP')
 

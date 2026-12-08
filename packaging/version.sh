@@ -15,6 +15,18 @@ case "$version" in
 esac
 case "${1:-}" in
     '') ;;
+    label)
+        if [ -f packaging/alpha-release ]; then
+            alpha=$(cat packaging/alpha-release)
+            case "$alpha" in
+                ''|0*|*[!0-9]*|???????*)
+                    echo 'Invalid alpha-release marker.' >&2
+                    exit 1
+                    ;;
+            esac
+            version="${version}a$alpha"
+        fi
+        ;;
     check)
         if ! printf '%s\n' "$version" | grep -Eq '^[1-9][0-9]{3}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)$'; then
             echo "Invalid year-month version: $version" >&2
@@ -25,6 +37,6 @@ case "${1:-}" in
         [ "$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)" = "$version" ] ||
             { echo "Cargo and distro package versions differ: $version" >&2; exit 1; }
         ;;
-    *) echo 'Usage: version.sh [check]' >&2; exit 2 ;;
+    *) echo 'Usage: version.sh [check|label]' >&2; exit 2 ;;
 esac
 printf '%s\n' "$version"

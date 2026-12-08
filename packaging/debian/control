@@ -7,7 +7,7 @@ Standards-Version: 4.7.2
 Rules-Requires-Root: no
 
 Package: cattree
-Architecture: amd64
+Architecture: amd64 arm64
 Depends: ${shlibs:Depends}, ${misc:Depends}
 Recommends: xwayland
 Suggests: gamescope, ffmpeg

@@ -2,26 +2,30 @@
 
 ## First alpha
 
-The first prerelease line is `2026.12.0-alpha.N`, cut from `main`. The
+The first prerelease line is `2026.12.0aN`, cut from `main`. The
 sequence starts at 1, including failed builds. Do not cut a stable tag
 or a release branch for an alpha. Stable publication is not enabled.
 
-1. Let CI pass. Optionally dispatch **CI** with **packages** checked to
-   exercise the packaging jobs without tagging or publishing anything.
-2. Tag the reviewed commit on `main` with
-   `git tag -a v2026.12.0-alpha.1 -m 'CatTree 2026.12.0 alpha 1'`, then
-   push that tag. Do not move published tags.
-3. **Release** validates the version and first-parent history on `main`
-   (and the preceding alpha for `alpha.2` and later). It builds x86-64 Debian
-   13, Fedora 45, Arch/CachyOS, AppImage and corresponding vendored source
-   artifacts. It publishes only after builds and smoke tests pass, as a
-   GitHub prerelease, never the latest stable release.
+1. Dispatch **CI** for the candidate commit with **packages** checked and
+   **alpha** set to `1` (the default). This runs the same package builds,
+   exact filename gate and checksums as the tagged release, without
+   publishing or reserving a tag.
+2. After preflight passes, tag that reviewed commit on `main` with
+   `git tag -a v2026.12.0a1 -m 'CatTree 2026.12.0 alpha 1'` and push the tag.
+   Do not move published tags.
+3. **Release** checks the version and first-parent history on `main`, and
+   checks the preceding tag for `a2` and later. It publishes only when all
+   builds and smoke tests pass, as a GitHub prerelease, not the latest
+   stable release.
 
-The checked-in Cargo version remains `2026.12.0`. The alpha's AppImage and
-source archive names carry `-alpha.N`. Debian uses `2026.12.0~alpha.N-1`;
-Fedora uses a `0.alpha.N.1` release; Arch uses package release `0.N` and an
-alpha-labelled download name. All three upgrade cleanly to the stable
-packaging revision `1`. `SHA256SUMS` lists all published files.
+The checked-in Cargo version remains `2026.12.0`; release filenames use
+`2026.12.0aN`. Debian 13, Fedora 45, Arch, and AppImage packages are built on
+native amd64 and arm64 runners. The Arch arm64 build uses Arch Linux ARM;
+the amd64 package also targets CachyOS. Debian uses `2026.12.0~alpha.N-1`,
+Fedora uses release `0.alpha.N.1`, and Arch uses package release `0.N`, so
+all three upgrade to stable packaging revision `1`. The workflow requires
+all eight packages and the vendored source; `SHA256SUMS` lists all nine
+files.
 
 ## Stable release policy (for later)
 

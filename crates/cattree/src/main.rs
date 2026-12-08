@@ -70,7 +70,7 @@ fn run() -> Result<()> {
             Some("-V" | "--version") => {
                 let base = env!("CARGO_PKG_VERSION");
                 match option_env!("CATTREE_ALPHA").filter(|n| !n.is_empty()) {
-                    Some(n) => println!("CatTree {base}-alpha.{n}"),
+                    Some(n) => println!("CatTree {base}a{n}"),
                     None => println!("CatTree {base}"),
                 }
                 return Ok(());
