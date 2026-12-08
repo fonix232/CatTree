@@ -2,9 +2,9 @@
 
 ## First alpha
 
-The first published build is the prerelease `v2026.12.0-alpha.1`, cut from
-`main`. Do not cut a stable tag or a release branch for the alpha. Stable
-publication is not enabled.
+The first prerelease line is `2026.12.0-alpha.N`, cut from `main`. The
+sequence starts at 1, including failed builds. Do not cut a stable tag
+or a release branch for an alpha. Stable publication is not enabled.
 
 1. Let CI pass. Optionally dispatch **CI** with **packages** checked to
    exercise the packaging jobs without tagging or publishing anything.
