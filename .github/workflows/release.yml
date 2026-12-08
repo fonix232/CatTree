@@ -25,6 +25,9 @@ jobs:
           printf 'alpha=%s\n' "$alpha" >> "$GITHUB_OUTPUT"
   packages:
     needs: validate
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/packages.yml
     with:
       alpha: ${{ needs.validate.outputs.alpha }}

@@ -1,0 +1,98 @@
+name: Provision AppImage builder
+on:
+  workflow_dispatch:
+  # A new workflow cannot be dispatched before it exists on the default branch.
+  push:
+    branches: [build/appimage-builder]
+    paths:
+      - '.github/workflows/appimage-builder.yml'
+      - 'packaging/appimage/builder/Dockerfile'
+      - 'packaging/appimage/builder/install-rust.sh'
+      - 'packaging/appimage/tools.sh'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    outputs:
+      amd64: ${{ steps.publish.outputs.amd64 }}
+      arm64: ${{ steps.publish.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, validate and publish native builder
+        id: publish
+        env:
+          ARCH: ${{ matrix.arch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-appimage-builder"
+          case "$ARCH:$(uname -m)" in
+            amd64:x86_64|arm64:aarch64) ;;
+            *) echo "Unexpected native builder architecture: $ARCH:$(uname -m)" >&2; exit 1 ;;
+          esac
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          docker buildx create --use --driver docker-container
+          docker buildx build --platform "linux/$ARCH" --push --provenance=false --sbom=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$image:git-$GITHUB_SHA-$ARCH" \
+            --metadata-file "$RUNNER_TEMP/image.json" \
+            -f packaging/appimage/builder/Dockerfile packaging/appimage
+          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf '%s=%s\n' "$ARCH" "$digest" >> "$GITHUB_OUTPUT"
+  index:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    steps:
+      - name: Publish and verify the two-platform index
+        env:
+          AMD64: ${{ needs.native.outputs.amd64 }}
+          ARM64: ${{ needs.native.outputs.arm64 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-appimage-builder"
+          tag="$image:git-$GITHUB_SHA"
+          [[ "$AMD64" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$ARM64" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          docker buildx imagetools create --tag "$tag" "$image@$AMD64" "$image@$ARM64"
+          docker buildx imagetools inspect --raw "$tag" > "$RUNNER_TEMP/index.json"
+          jq -e --arg amd64 "$AMD64" --arg arm64 "$ARM64" '
+            (.manifests | length == 2)
+            and any(.manifests[]; .platform.os == "linux" and .platform.architecture == "amd64" and .digest == $amd64)
+            and any(.manifests[]; .platform.os == "linux" and .platform.architecture == "arm64" and .digest == $arm64)
+          ' "$RUNNER_TEMP/index.json"
+          # The digest is computed from the exact bytes served by the registry.
+          digest="sha256:$(sha256sum < "$RUNNER_TEMP/index.json" | cut -d ' ' -f1)"
+          docker buildx imagetools inspect "$image@$digest" >/dev/null
+          {
+            printf '### AppImage builder ready\n\n'
+            printf 'Image: `%s@%s`\n\n' "$image" "$digest"
+            printf 'After validation, put `%s` in `packaging/appimage/builder/index.digest`.\n' "$digest"
+          } >> "$GITHUB_STEP_SUMMARY"

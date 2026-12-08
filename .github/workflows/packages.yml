@@ -123,6 +123,8 @@ jobs:
     needs: source
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    permissions:
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -136,31 +138,59 @@ jobs:
         with:
           name: cattree-source
           path: dist/source
-      - name: Install AppImage build prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build squashfs-tools desktop-file-utils \
-            libasound2-dev libdbus-1-dev libdecor-0-dev libdrm-dev libegl1-mesa-dev \
-            libgbm-dev libgl1-mesa-dev libibus-1.0-dev libpipewire-0.3-dev libpulse-dev \
-            libudev-dev libwayland-dev libx11-dev libxcursor-dev libxext-dev libxi-dev \
-            libxinerama-dev libxkbcommon-dev libxrandr-dev libxss-dev libxtst-dev wayland-protocols
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-          printf 'RUSTUP_TOOLCHAIN=%s\n' "$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - name: Build and verify AppImage
+      - name: Build and verify AppImage in the pinned builder
         env:
           ARCH: ${{ matrix.arch }}
+          LABEL: ${{ needs.source.outputs.label }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          out="$PWD/dist/package"
-          mkdir -p "$out"
-          shopt -s nullglob
-          archives=(dist/source/cattree-*.tar.gz)
-          [[ ${#archives[@]} -eq 1 ]]
-          archive=${archives[0]##*/}
-          tar -xf "${archives[0]}"
-          cd cattree-*/
-          sh packaging/appimage/build.sh "$out"
-          test -s "$out/${archive%.tar.gz}.$ARCH.AppImage"
+          set -euo pipefail
+          prefix="cattree-$LABEL"
+          archive="$prefix.tar.gz"
+          # Read the reviewed image pin from the same source used for the build.
+          digest=$(tar -xOf "dist/source/$archive" "${prefix%a*}/packaging/appimage/builder/index.digest")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || {
+            echo 'Pin the validated two-platform builder in packaging/appimage/builder/index.digest first.' >&2
+            exit 1
+          }
+          case "$ARCH:$(uname -m)" in
+            amd64:x86_64|arm64:aarch64) ;;
+            *) echo "Unexpected native AppImage architecture: $ARCH:$(uname -m)" >&2; exit 1 ;;
+          esac
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-appimage-builder@$digest"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          docker pull --platform "linux/$ARCH" "$image"
+          mkdir -p dist/package
+          docker run --rm --pull never --network none --platform "linux/$ARCH"             --user "$(id -u):$(id -g)" --env HOME=/tmp             --mount "type=bind,src=$PWD/dist/source,dst=/source,readonly"             --mount "type=bind,src=$PWD/dist/package,dst=/out"             "$image" bash -euc '
+              work=$(mktemp -d)
+              tar -xf "/source/$1" -C "$work"
+              cd "$work"/cattree-*/
+              sh packaging/appimage/build.sh /out
+            ' _ "$archive"
+          test -s "dist/package/${archive%.tar.gz}.$ARCH.AppImage"
+      - name: Verify AppImage on the host outside the builder
+        env:
+          ARCH: ${{ matrix.arch }}
+          LABEL: ${{ needs.source.outputs.label }}
+        run: |
+          set -euo pipefail
+          prefix="cattree-$LABEL"
+          image="$PWD/dist/package/$prefix.$ARCH.AppImage"
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          # The archive directory uses the stable Cargo version, without aN.
+          tar -xOf "dist/source/$prefix.tar.gz" "${prefix%a*}/packaging/smoke.sh" > "$work/smoke.sh"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          [[ "$("$image" --version)" == "CatTree $LABEL" ]]
+          time sh "$work/smoke.sh" "$image"
+          case "$ARCH" in
+            amd64) machine='Advanced Micro Devices X86-64' ;;
+            arm64) machine=AArch64 ;;
+          esac
+          LC_ALL=C readelf -h "$image" | grep -F "Machine:" | grep -F "$machine"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cattree-appimage-${{ matrix.arch }}

@@ -9,18 +9,9 @@ if [ -r packaging/alpha-release ]; then
     CATTREE_ALPHA=$(cat packaging/alpha-release)
     export CATTREE_ALPHA
 fi
-# Pin official release asset hashes for each native executable architecture.
 case "$(uname -m)" in
-    x86_64)
-        native_arch=x86_64; asset_arch=amd64
-        tool_sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
-        runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
-        ;;
-    aarch64)
-        native_arch=aarch64; asset_arch=arm64
-        tool_sha=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
-        runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
-        ;;
+    x86_64) native_arch=x86_64; asset_arch=amd64 ;;
+    aarch64) native_arch=aarch64; asset_arch=arm64 ;;
     *) echo 'AppImage requires a native x86-64 or AArch64 build host.' >&2; exit 2 ;;
 esac
 temp=$(mktemp -d)
@@ -45,14 +36,14 @@ if ldd "$app/usr/bin/cattree" | grep -qi sdl; then
     echo 'AppImage CatTree was linked to system SDL.' >&2
     exit 1
 fi
-verified_download() {
-    curl --fail --silent --show-error --location --retry 3 --max-time 90 --output "$2" "$1"
-    printf '%s  %s\n' "$3" "$2" | sha256sum --check --status
-}
-verified_download "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$native_arch.AppImage" "$temp/tool" "$tool_sha"
-verified_download "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$native_arch" "$temp/runtime" "$runtime_sha"
-chmod +x "$temp/tool"
+if [ -n "${CATTREE_APPIMAGE_TOOLS_DIR:-}" ]; then
+    tools=$CATTREE_APPIMAGE_TOOLS_DIR
+    sh packaging/appimage/tools.sh verify "$tools"
+else
+    tools=$temp/tools
+    sh packaging/appimage/tools.sh fetch "$tools"
+fi
 image="$out/cattree-$label.$asset_arch.AppImage"
-ARCH="$native_arch" "$temp/tool" --appimage-extract-and-run --runtime-file "$temp/runtime" "$app" "$image"
+ARCH="$native_arch" "$tools/tool" --appimage-extract-and-run --runtime-file "$tools/runtime" "$app" "$image"
 [ "$(APPIMAGE_EXTRACT_AND_RUN=1 "$image" --version)" = "CatTree $label" ]
 APPIMAGE_EXTRACT_AND_RUN=1 sh packaging/smoke.sh "$image"

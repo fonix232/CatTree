@@ -45,6 +45,9 @@ jobs:
           sh packaging/smoke.sh target/debug/cattree
   packages:
     if: github.event_name == 'workflow_dispatch' && inputs.packages
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/packages.yml
     with:
       alpha: ${{ inputs.alpha }}
