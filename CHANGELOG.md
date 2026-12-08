@@ -3,6 +3,12 @@
 Versions use `YEAR.MONTH.PATCH`. The `.0` release starts a monthly
 feature line; subsequent versions on that line are for bug fixes only.
 
+## Unreleased
+
+- Load embedded ZAR titles and cover art for visible games, and read DDS covers.
+- Fit the backdrop and footer to resized windows without stretching the tiles.
+- Fit long titles before the library counter.
+
 ## 2026.12.0a1
 
 - Qt-free Linux homescreen for KytyPS5-Native, with menu navigation by

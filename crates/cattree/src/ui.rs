@@ -5,7 +5,11 @@ use crate::{
     input_settings::{self, DEVICES, InputSettings},
 };
 mod input_view;
+mod layout;
+mod tiles;
 use input_view::*;
+use layout::Layout;
+use tiles::{TileJob, TileRequest, apply_tile_update};
 
 use cattree_core::{Game, Launch, Overrides};
 use cattree_kyty::{
@@ -28,7 +32,7 @@ use sdl3::{
 };
 use std::sync::{atomic::AtomicBool, mpsc::TryRecvError};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     time::{Duration, Instant},
 };
@@ -60,6 +64,25 @@ impl<'a> Typeface<'a> {
             font,
             labels: HashMap::new(),
         })
+    }
+    fn fit(&self, value: &str, size: u16, width: f32) -> String {
+        let size = f32::from(size);
+        let mut end = 0;
+        let mut x = 0.0_f32;
+        let ellipsis = self.font.metrics('…', size);
+        for (index, (at, ch)) in value.char_indices().enumerate() {
+            let glyph = self.font.metrics(ch, size);
+            let ink_right = x.round() + glyph.xmin as f32 + glyph.width as f32;
+            if index == 96 || ink_right.max(x + glyph.advance_width) > width {
+                return format!("{}…", &value[..end]);
+            }
+            x += glyph.advance_width;
+            let marker_right = x.round() + ellipsis.xmin as f32 + ellipsis.width as f32;
+            if index < 95 && marker_right <= width {
+                end = at + ch.len_utf8();
+            }
+        }
+        value.into()
     }
     fn draw(
         &mut self,
@@ -114,22 +137,6 @@ fn texture<'a>(c: &'a Creator, w: u32, h: u32, bytes: &[u8]) -> Result<Texture<'
     t.set_blend_mode(BlendMode::Blend);
     Ok(t)
 }
-fn art<'a>(tc: &'a Creator, file: &Path) -> Option<Texture<'a>> {
-    if !file.is_file() || std::fs::metadata(file).ok()?.len() > 24 * 1024 * 1024 {
-        return None;
-    }
-    let mut decoder = image::ImageReader::open(file)
-        .ok()?
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(32 * 1024 * 1024);
-    decoder.limits(limits);
-    let rgba = decoder.decode().ok()?.thumbnail(320, 320).into_rgba8();
-    texture(tc, rgba.width(), rgba.height(), &rgba).ok()
-}
 fn backdrop(tc: &Creator) -> Result<Texture<'_>> {
     let (w, h) = (384, 162);
     let mut px = Vec::with_capacity(w * h * 4);
@@ -164,14 +171,6 @@ fn short(s: &str, n: usize) -> String {
     } else {
         format!("{}…", s.chars().take(n - 1).collect::<String>())
     }
-}
-fn pointer(c: &Screen, x: f32, y: f32) -> (i32, i32) {
-    let (ww, hh) = c.window().size();
-    let f = (ww as f32 / W as f32).min(hh as f32 / H as f32).max(0.001);
-    (
-        ((x - (ww as f32 - W as f32 * f) * 0.5) / f) as i32,
-        ((y - (hh as f32 - H as f32 * f) * 0.5) / f) as i32,
-    )
 }
 fn card_hit((x, y): (i32, i32), first: usize, len: usize) -> Option<usize> {
     if !(CARD_Y - 8..CARD_Y + CARD_H as i32 + 8).contains(&y) || x < START {
@@ -513,12 +512,14 @@ pub fn run(
         builder.fullscreen();
     }
     let mut c = builder.build()?.into_canvas();
-    c.set_logical_size(W, H, sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX)?;
+    // Canvas::output_size reports the current logical size after it is set.
+    let mut layout = Layout::for_output(c.window().size_in_pixels());
+    layout.apply(&mut c)?;
     c.set_blend_mode(BlendMode::Blend);
     let tc = c.texture_creator();
     let bg = backdrop(&tc)?;
     let mut text = Typeface::new()?;
-    let games = if is_demo { demo() } else { library::scan(cfg) };
+    let mut games = if is_demo { demo() } else { library::scan(cfg) };
     let mut i = selected
         .and_then(|p| games.iter().position(|g| g.launch.path == p))
         .unwrap_or(0);
@@ -533,6 +534,10 @@ pub fn run(
     let mut dirty = true;
     let mut event = sdl.event_pump()?;
     let mut cover: HashMap<usize, Option<Texture<'_>>> = HashMap::new();
+    let mut resolved_titles = HashSet::new();
+    let mut tile_page = None;
+    let mut tile_job: Option<TileJob> = None;
+
     let mut axes = HashMap::new();
     let mut draw_at = Instant::now();
     let mut media_index = None;
@@ -582,6 +587,54 @@ pub fn run(
                 }
             }
         }
+        if !is_demo && !games.is_empty() && tile_page != Some(first) {
+            // Do not inspect every archive at launch; prioritize the selected tile.
+            tile_job = None;
+            tile_page = Some(first);
+            let last = (first + PER_ROW).min(games.len());
+            let requests = std::iter::once(i)
+                .chain((first..last).filter(|&j| j != i))
+                .map(|j| TileRequest::new(j, &games[j], &resolved_titles, &cover))
+                .filter(|task| task.needs_cover || task.needs_details)
+                .collect::<Vec<_>>();
+            if frame.is_some() {
+                for request in requests {
+                    request.read(cfg, &AtomicBool::new(false), |update| {
+                        apply_tile_update(
+                            update,
+                            &mut games,
+                            &mut resolved_titles,
+                            &mut cover,
+                            &tc,
+                        );
+                        true
+                    });
+                }
+            } else if !requests.is_empty() {
+                tile_job = Some(TileJob::start(cfg, requests));
+            }
+        }
+        if let Some(worker) = &tile_job {
+            loop {
+                match worker.updates.try_recv() {
+                    Ok(update) => {
+                        dirty |= apply_tile_update(
+                            update,
+                            &mut games,
+                            &mut resolved_titles,
+                            &mut cover,
+                            &tc,
+                        );
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        tile_job = None;
+                        break;
+                    }
+                }
+            }
+        }
+
         if !is_demo && !games.is_empty() {
             if media_index != Some(i) {
                 audio = None;
@@ -639,13 +692,9 @@ pub fn run(
         {
             draw_at = Instant::now();
             cover.retain(|j, _| *j >= first && *j < first + PER_ROW);
-            for (j, g) in games.iter().enumerate().skip(first).take(PER_ROW) {
-                cover
-                    .entry(j)
-                    .or_insert_with(|| g.art.as_deref().and_then(|p| art(&tc, p)));
-            }
             draw(
                 &mut c,
+                layout,
                 &tc,
                 &mut text,
                 &bg,
@@ -667,6 +716,7 @@ pub fn run(
                 control_row_selected,
             )?;
             if let Some(path) = frame {
+                c.set_viewport(None);
                 c.read_pixels(None)?.save_bmp(path)?;
                 return Ok(None);
             }
@@ -679,6 +729,7 @@ pub fn run(
             cursor.show_cursor(false);
         }
         let loading = options_job.is_some()
+            || tile_job.is_some()
             || (!is_demo && !games.is_empty() && (!media_attempted || job.is_some()));
         let Some(e) = event.wait_event_timeout_ms(if active {
             12
@@ -711,6 +762,11 @@ pub fn run(
                 Act::None
             }
             Event::Window { .. } => {
+                let next = Layout::for_output(c.window().size_in_pixels());
+                if next != layout {
+                    layout = next;
+                    layout.apply(&mut c)?;
+                }
                 dirty = true;
                 Act::None
             }
@@ -837,7 +893,7 @@ pub fn run(
                 last_motion = Instant::now();
                 cursor.show_cursor(true);
                 if page == Page::Inputs && inputs.capture.is_none() && inputs.edit.is_none() {
-                    let p = pointer(&c, x, y);
+                    let p = layout::pointer(&c, x, y);
                     if let Some(row) =
                         (0..input_settings::ROWS).find(|&j| input_row(j).contains_point(p))
                         && inputs.first + row != inputs.selected
@@ -847,13 +903,13 @@ pub fn run(
                     }
                 } else if page == Page::Options {
                     if let Some(m) = &mut menu
-                        && let Some(j) = option_hit(pointer(&c, x, y), m.first, m.len())
+                        && let Some(j) = option_hit(layout::pointer(&c, x, y), m.first, m.len())
                     {
                         m.select(j);
                         dirty = true;
                     }
                 } else if page == Page::Home {
-                    let p = pointer(&c, x, y);
+                    let p = layout::pointer(&c, x, y);
                     if let Some(entry) = home_hit(p, !games.is_empty()) {
                         dirty |= home_focus != entry;
                         home_focus = entry;
@@ -875,7 +931,7 @@ pub fn run(
                 y,
                 ..
             } => {
-                let p = pointer(&c, x, y);
+                let p = layout::pointer(&c, x, y);
                 if page == Page::Inputs {
                     if input_back().contains_point(p) {
                         Act::Back
@@ -1211,6 +1267,7 @@ pub(crate) fn play_preview(sdl: &sdl3::Sdl, pcm: Vec<u8>, volume: u8) -> Option<
 #[allow(clippy::too_many_arguments)]
 fn draw<'a>(
     c: &mut Screen,
+    layout: Layout,
     tc: &'a Creator,
     text: &mut Typeface<'a>,
     bg: &Texture<'_>,
@@ -1231,30 +1288,28 @@ fn draw<'a>(
     controller: Option<&ControllerStatus>,
     control_row_selected: usize,
 ) -> Result<()> {
+    c.set_viewport(None);
     c.set_draw_color(Color::RGB(7, 12, 24));
     c.clear();
-    c.copy(bg, None, Rect::new(0, 0, W, H))?;
+    let full = layout.full();
+    c.copy(bg, None, full)?;
     if let Some(hero) = hero {
         let q = hero.query();
-        let width = q.width.min((q.height * W / H).max(1));
-        let height = q.height.min((q.width * H / W).max(1));
-        let crop = Rect::new(
-            ((q.width - width) / 2) as i32,
-            ((q.height - height) / 2) as i32,
-            width,
-            height,
-        );
-        c.copy(hero, crop, Rect::new(0, 0, W, H))?;
+        c.copy(hero, layout.cover(q.width, q.height), full)?;
         // Darken under the cards and labels; leave the top-right art visible.
         for band in 0..16 {
             let opacity = 75 + band * 9;
+            let y0 = full.height() * u32::from(band) / 16;
+            let y1 = full.height() * (u32::from(band) + 1) / 16;
             fill(
                 c,
-                Rect::new(0, (band as i32) * 34, W, 34),
+                Rect::new(0, y0 as i32, full.width(), y1 - y0),
                 Color::RGBA(3, 10, 24, opacity),
             )?;
         }
     }
+    let content = layout.content();
+    c.set_viewport(Rect::new(content.x(), 0, W, H));
     let white = (241, 248, 255);
     let pale = (164, 185, 215);
     let accent = (134, 199, 255);
@@ -1267,6 +1322,7 @@ fn draw<'a>(
         (184, 39),
         pale,
     )?;
+    c.set_viewport(content);
     let prompts = Prompts {
         pads,
         bindings: &inputs.bindings,
@@ -1356,7 +1412,8 @@ fn draw<'a>(
         text.draw(c, tc, &short(&g.name, 16), 12, (x + 8, y + 123), white)?;
     }
     if let Some(g) = games.get(i) {
-        text.draw(c, tc, &short(&g.name, 44), 42, (64, 287), white)?;
+        let title = text.fit(&g.name, 42, 1048.0);
+        text.draw(c, tc, &title, 42, (64, 287), white)?;
         let trophy_status = if g.trophies.is_empty() {
             "No local trophy records".into()
         } else {
@@ -1400,7 +1457,16 @@ fn draw<'a>(
             if focused { (15, 28, 47) } else { white },
         )?;
     }
-    fill(c, Rect::new(0, 473, W, 63), Color::RGBA(4, 10, 21, 213))?;
+    if !status.is_empty() {
+        text.draw(c, tc, status, 15, (64, 445), accent)?;
+    }
+    c.set_viewport(None);
+    let footer_y = full.height() as i32 - 63;
+    fill(
+        c,
+        Rect::new(0, footer_y, full.width(), 63),
+        Color::RGBA(4, 10, 21, 213),
+    )?;
     for (offset, label) in [
         format!(
             "{}   {}  Move",
@@ -1413,13 +1479,22 @@ fn draw<'a>(
     .into_iter()
     .enumerate()
     {
-        text.draw(c, tc, &label, 15, (64 + offset as i32 * 220, 491), pale)?;
-    }
-    if !status.is_empty() {
-        text.draw(c, tc, status, 15, (64, 445), accent)?;
+        text.draw(
+            c,
+            tc,
+            &label,
+            15,
+            (content.x() + 64 + offset as i32 * 220, footer_y + 18),
+            pale,
+        )?;
     }
     if page != Page::Home {
-        fill(c, Rect::new(0, 0, W, H), Color::RGBA(3, 7, 14, 188))?;
+        fill(c, full, Color::RGBA(3, 7, 14, 188))?;
+    }
+    // Mouse events also use this viewport. SDL converts window coordinates
+    // into it, including any display scaling and fractional margins.
+    c.set_viewport(content);
+    if page != Page::Home {
         if page == Page::Inputs {
             return draw_input_settings(c, tc, text, inputs, &prompts);
         }
@@ -1585,6 +1660,18 @@ fn demo() -> Vec<Game> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_title_fits_before_counter_by_rendered_width() {
+        let text = Typeface::new().unwrap();
+        let narrow = "i".repeat(60);
+        let wide = "W".repeat(60);
+        assert_eq!(text.fit(&narrow, 42, 1048.0), narrow);
+        let fitted = text.fit(&wide, 42, 1048.0);
+        assert!(fitted.ends_with('…'));
+        assert!(fitted.chars().count() < 44);
+        assert_eq!(text.fit("SuperTuxKart", 42, 1048.0), "SuperTuxKart");
+    }
 
     #[test]
     fn home_controller_focus_reaches_every_entry_and_clamps() {

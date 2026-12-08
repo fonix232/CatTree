@@ -173,6 +173,20 @@ fn capture(
     result
 }
 
+fn read_file(path: &Path, max: usize) -> Option<Vec<u8>> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max as u64 {
+        return None;
+    }
+    let mut data = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(max as u64 + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    (data.len() <= max).then_some(data)
+}
+
 pub(crate) fn asset(
     game: &Path,
     emulator: &Path,
@@ -184,18 +198,7 @@ pub(crate) fn asset(
         return None;
     }
     if game.is_dir() {
-        let path = game.join(file);
-        let meta = fs::metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > max as u64 {
-            return None;
-        }
-        let mut data = Vec::new();
-        fs::File::open(path)
-            .ok()?
-            .take(max as u64 + 1)
-            .read_to_end(&mut data)
-            .ok()?;
-        return (data.len() <= max).then_some(data);
+        return read_file(&game.join(file), max);
     }
     if !emulator.is_file() {
         return None;
@@ -215,54 +218,77 @@ fn decode_image(bytes: &[u8]) -> Option<RgbaImage> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
     decoder.limits(limits);
-    let frame = decoder.decode().ok()?;
-    Some(if frame.width() > 1280 || frame.height() > 720 {
-        frame.thumbnail(1280, 720).into_rgba8()
+    Some(decoder.decode().ok()?.into_rgba8())
+}
+
+fn decode_dds(bytes: &[u8]) -> Option<RgbaImage> {
+    let dds = image_dds::ddsfile::Dds::read(Cursor::new(bytes)).ok()?;
+    if !(1..=4096).contains(&dds.get_width())
+        || !(1..=4096).contains(&dds.get_height())
+        || dds.get_depth() > 1
+        || dds.get_num_array_layers() > 1
+    {
+        return None;
+    }
+    image_dds::image_from_dds(&dds, 0).ok()
+}
+
+fn thumbnail(frame: RgbaImage, (w, h): (u32, u32)) -> RgbaImage {
+    if frame.width() > w || frame.height() > h {
+        image::DynamicImage::ImageRgba8(frame)
+            .thumbnail(w, h)
+            .into_rgba8()
     } else {
-        frame.into_rgba8()
+        frame
+    }
+}
+
+pub fn cover_file(path: &Path) -> Option<RgbaImage> {
+    let bytes = read_file(path, MAX_IMAGE)?;
+    Some(thumbnail(decode_image(&bytes)?, (320, 320)))
+}
+
+fn picture(
+    game: &Path,
+    emulator: &Path,
+    names: &[&str],
+    size: (u32, u32),
+    stop: &AtomicBool,
+) -> Option<RgbaImage> {
+    names.iter().find_map(|name| {
+        let data = asset(game, emulator, name, MAX_IMAGE, stop)?;
+        let frame = if name.ends_with(".dds") {
+            decode_dds(&data)?
+        } else {
+            decode_image(&data)?
+        };
+        Some(thumbnail(frame, size))
     })
 }
 
 pub fn artwork(game: &Path, emulator: &Path, stop: &AtomicBool) -> Option<RgbaImage> {
-    // The stock launcher uses pic0.png. DDS and pic1 are fallbacks for other dumps.
-    for file in [
-        "sce_sys/pic0.png",
-        "sce_sys/pic0.dds",
-        "sce_sys/pic1.png",
-        "sce_sys/pic1.dds",
-    ] {
-        if stop.load(Ordering::Relaxed) {
-            return None;
-        }
-        let Some(data) = asset(game, emulator, file, MAX_IMAGE, stop) else {
-            continue;
-        };
-        if file.ends_with(".png") {
-            if let Some(img) = decode_image(&data) {
-                return Some(img);
-            }
-            continue;
-        }
-        let Ok(dds) = image_dds::ddsfile::Dds::read(Cursor::new(data)) else {
-            continue;
-        };
-        if !(1..=4096).contains(&dds.get_width())
-            || !(1..=4096).contains(&dds.get_height())
-            || dds.get_depth() > 1
-            || dds.get_num_array_layers() > 1
-        {
-            continue;
-        }
-        if let Ok(img) = image_dds::image_from_dds(&dds, 0) {
-            let img = image::DynamicImage::ImageRgba8(img);
-            return Some(if img.width() > 1280 || img.height() > 720 {
-                img.thumbnail(1280, 720).into_rgba8()
-            } else {
-                img.into_rgba8()
-            });
-        }
-    }
-    None
+    picture(
+        game,
+        emulator,
+        &[
+            "sce_sys/pic0.png",
+            "sce_sys/pic0.dds",
+            "sce_sys/pic1.png",
+            "sce_sys/pic1.dds",
+        ],
+        (1280, 720),
+        stop,
+    )
+}
+
+pub fn cover(game: &Path, emulator: &Path, stop: &AtomicBool) -> Option<RgbaImage> {
+    picture(
+        game,
+        emulator,
+        &["sce_sys/icon0.png", "sce_sys/icon0.dds"],
+        (320, 320),
+        stop,
+    )
 }
 
 fn music_pcm(game: &Path, emulator: &Path, stop: &AtomicBool) -> Option<Vec<u8>> {
@@ -370,6 +396,40 @@ mod tests {
         let art = artwork(&dir, Path::new("/does/not/exist"), &AtomicBool::new(false)).unwrap();
         assert!(art.width() <= 1280 && art.height() <= 720);
         assert!(art.pixels().any(|p| p.0[0] > 0 || p.0[1] > 0 || p.0[2] > 0));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn embedded_cover_uses_dds_when_png_is_unreadable() {
+        use image_dds::ddsfile::{
+            AlphaMode, D3D10ResourceDimension, Dds, DxgiFormat, NewDxgiParams,
+        };
+
+        let dir = std::env::temp_dir().join(format!("cattree-dds-cover-{}", std::process::id()));
+        let assets = dir.join("sce_sys");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(assets.join("icon0.png"), b"not an image").unwrap();
+        let rgba = [7, 87, 147, 255];
+        let mut dds = Dds::new_dxgi(NewDxgiParams {
+            height: 2,
+            width: 2,
+            depth: None,
+            format: DxgiFormat::R8G8B8A8_UNorm,
+            mipmap_levels: None,
+            array_layers: None,
+            caps2: None,
+            is_cubemap: false,
+            resource_dimension: D3D10ResourceDimension::Texture2D,
+            alpha_mode: AlphaMode::Straight,
+        })
+        .unwrap();
+        dds.data = rgba.repeat(4);
+        dds.write(&mut fs::File::create(assets.join("icon0.dds")).unwrap())
+            .unwrap();
+        let stop = AtomicBool::new(false);
+        let image = cover(&dir, Path::new("/does/not/exist"), &stop).unwrap();
+        assert_eq!(image.dimensions(), (2, 2));
+        assert_eq!(image.get_pixel(0, 0).0, rgba);
         fs::remove_dir_all(dir).unwrap();
     }
 
