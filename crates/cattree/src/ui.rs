@@ -546,7 +546,7 @@ pub fn run(
     let mut job: Option<Job> = None;
     let mut hero: Option<Texture<'_>> = None;
     let mut audio: Option<AudioStreamOwner> = None;
-    let mut has_focus = true;
+    let mut has_focus = c.window().has_input_focus();
     let mut play_music = cfg.title_music && cfg.title_music_volume != 0;
     loop {
         if inputs.tick() {
@@ -659,7 +659,7 @@ pub fn run(
                 job = Some(Job::start(
                     games[i].launch.path.clone(),
                     cfg.emulator.clone(),
-                    play_music && has_focus,
+                    play_music,
                 ));
             }
             let mut finished = false;
@@ -670,8 +670,8 @@ pub fn run(
                             hero = texture(&tc, rgba.width(), rgba.height(), &rgba).ok();
                             dirty = true;
                         }
-                        Ok(Update::Music(pcm)) if play_music && has_focus => {
-                            audio = play_preview(&sdl, pcm, cfg.title_music_volume);
+                        Ok(Update::Music(pcm)) if play_music => {
+                            audio = play_preview(&sdl, pcm, cfg.title_music_volume, has_focus);
                         }
                         Ok(Update::Music(_)) => (),
                         Err(TryRecvError::Empty) => break,
@@ -751,7 +751,11 @@ pub fn run(
                     inputs.cancel("Window lost focus. Mapping cancelled.");
                     dirty = true;
                 }
-                audio = None;
+                if let Some(stream) = &audio {
+                    // A window manager can briefly remove focus during interactive
+                    // resize. Keep the queued preview so that it can continue.
+                    let _ = set_preview_focus(stream, false);
+                }
                 Act::None
             }
             Event::Window {
@@ -759,6 +763,9 @@ pub fn run(
                 ..
             } => {
                 has_focus = true;
+                if let Some(stream) = &audio {
+                    let _ = set_preview_focus(stream, true);
+                }
                 Act::None
             }
             Event::Window { .. } => {
@@ -1247,7 +1254,23 @@ pub fn run(
         }
     }
 }
-pub(crate) fn play_preview(sdl: &sdl3::Sdl, pcm: Vec<u8>, volume: u8) -> Option<AudioStreamOwner> {
+fn set_preview_focus(
+    stream: &AudioStreamOwner,
+    focused: bool,
+) -> std::result::Result<(), sdl3::Error> {
+    if focused {
+        stream.resume()
+    } else {
+        stream.pause()
+    }
+}
+
+fn play_preview(
+    sdl: &sdl3::Sdl,
+    pcm: Vec<u8>,
+    volume: u8,
+    focused: bool,
+) -> Option<AudioStreamOwner> {
     let subsystem = sdl.audio().ok()?;
     let spec = AudioSpec {
         freq: Some(title_media::PCM_HZ),
@@ -1261,7 +1284,7 @@ pub(crate) fn play_preview(sdl: &sdl3::Sdl, pcm: Vec<u8>, volume: u8) -> Option<
     stream.set_gain(f32::from(volume) / 100.0).ok()?;
     stream.put_data(&pcm).ok()?;
     stream.flush().ok()?;
-    stream.resume().ok()?;
+    set_preview_focus(&stream, focused).ok()?;
     Some(stream)
 }
 #[allow(clippy::too_many_arguments)]
@@ -1735,6 +1758,34 @@ mod tests {
         }
     }
     #[test]
+    fn title_music_keeps_queued_audio_through_focus_changes() {
+        sdl3::hint::set_with_priority("SDL_AUDIO_DRIVER", "dummy", &sdl3::hint::Hint::Override);
+        let sdl = sdl3::init().unwrap();
+        let pcm = vec![0; title_media::PCM_HZ as usize * title_media::PCM_CHANNELS as usize * 4];
+        let len = pcm.len() as i32;
+        // A decode may finish while resize temporarily owns the window focus.
+        let stream = play_preview(&sdl, pcm, 30, false).unwrap();
+        assert!(stream.device_paused().unwrap());
+        assert_eq!(stream.queued_bytes().unwrap(), len);
+
+        set_preview_focus(&stream, true).unwrap();
+        assert!(!stream.device_paused().unwrap());
+        set_preview_focus(&stream, false).unwrap();
+        assert!(stream.device_paused().unwrap());
+        let queued = stream.queued_bytes().unwrap();
+        assert!(queued > 0);
+        std::thread::sleep(Duration::from_millis(35));
+        assert_eq!(stream.queued_bytes().unwrap(), queued);
+
+        set_preview_focus(&stream, true).unwrap();
+        let until = Instant::now() + Duration::from_secs(1);
+        while stream.queued_bytes().unwrap() == queued && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(stream.queued_bytes().unwrap() < queued);
+    }
+
+    #[test]
     fn optional_title_music_plays_through_sdl() {
         let Some(path) = std::env::var_os("CATTREE_MEDIA_TEST_SAMPLE") else {
             return;
@@ -1746,7 +1797,7 @@ mod tests {
         let Update::Music(pcm) = job.updates.recv_timeout(Duration::from_secs(6)).unwrap() else {
             panic!("expected a music preview");
         };
-        assert!(play_preview(&sdl3::init().unwrap(), pcm, 30).is_some());
+        assert!(play_preview(&sdl3::init().unwrap(), pcm, 30, true).is_some());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

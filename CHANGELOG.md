@@ -8,6 +8,7 @@ feature line; subsequent versions on that line are for bug fixes only.
 - Load embedded ZAR titles and cover art for visible games, and read DDS covers.
 - Fit the backdrop and footer to resized windows without stretching the tiles.
 - Fit long titles before the library counter.
+- Resume title music after a resize or temporary window focus loss.
 
 ## 2026.12.0a1
 
