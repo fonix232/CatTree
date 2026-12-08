@@ -1,0 +1,17 @@
+Source: cattree
+Section: games
+Priority: optional
+Maintainer: fonix232 <fonix232@gmail.com>
+Build-Depends: debhelper-compat (= 13), cargo (>= 1.90), rustc (>= 1.90), libsdl3-dev (>= 3.2), pkgconf
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+
+Package: cattree
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: xwayland
+Suggests: gamescope, ffmpeg
+Description: controller-first homescreen for a local Kyty installation
+ Browse games and local trophies, then start Kyty with the preferences
+ from its default launcher. Includes a Wayland login session using an
+ independently installed Gamescope. The emulator is not bundled.

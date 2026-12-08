@@ -1,0 +1,15 @@
+{
+  "game_dirs": ["~/Games/PS5"],
+  "runner": "/usr/bin/kytyps5-run",
+  "emulator": "/usr/lib/kytyps5-native/kyty_emulator",
+  "launch_mode": "packaged_launcher",
+  "screen": [3440, 1440],
+  "user_id": 1000,
+  "import_kyty_settings": true,
+  "kyty_settings_path": null,
+  "kyty_launcher_dir": null,
+  "title_music": true,
+  "title_music_volume": 30,
+  "game_args": [],
+  "titles": {}
+}

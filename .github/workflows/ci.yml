@@ -1,0 +1,43 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Build and smoke-test all four package formats
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    container: debian:13
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and SDL3
+        run: |
+          printf '%s\n' 'deb http://deb.debian.org/debian trixie-backports main' \
+            > /etc/apt/sources.list.d/trixie-backports.list
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential libsdl3-dev pkgconf desktop-file-utils python3 git
+          apt-get install -y --no-install-recommends -t trixie-backports cargo rustc rustfmt rust-clippy
+      - name: Check workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets --features cattree/native-atrac9 -- -D warnings
+          cargo test --locked --workspace -- --test-threads=1
+          cargo test --locked --workspace --features cattree/native-atrac9 -- --test-threads=1
+          cargo build --locked -p cattree
+          sh packaging/version.sh check
+          sh packaging/check-install.sh
+          sh packaging/session/check.sh
+          sh packaging/smoke.sh target/debug/cattree
+  packages:
+    if: github.event_name == 'workflow_dispatch' && inputs.packages
+    uses: ./.github/workflows/packages.yml

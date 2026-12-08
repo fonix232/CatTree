@@ -1,0 +1,33 @@
+#!/bin/sh
+# The display manager starts this as the logged-in user. No privilege changes.
+set -eu
+
+die() { printf 'CatTree session: %s\n' "$*" >&2; exit 1; }
+command -v gamescope >/dev/null 2>&1 || die 'Install Gamescope first.'
+command -v Xwayland >/dev/null 2>&1 || die 'Install Xwayland first.'
+command -v cattree >/dev/null 2>&1 || die 'The cattree executable is missing.'
+
+# Options before -- belong to Gamescope. Set SDL's backend for CatTree and its
+# emulator child, not for Gamescope itself. Both must share the same XWayland.
+set -- --backend drm --force-windows-fullscreen
+case ${CATTREE_FORCE_COMPOSITION:-0} in
+    0) ;;
+    1) set -- "$@" --force-composition ;;
+    *) die 'CATTREE_FORCE_COMPOSITION must be 0 or 1.' ;;
+esac
+if [ -n "${CATTREE_SESSION_SIZE:-}" ]; then
+    width=${CATTREE_SESSION_SIZE%x*}
+    height=${CATTREE_SESSION_SIZE##*x}
+    [ "$width" != "$CATTREE_SESSION_SIZE" ] || die 'CATTREE_SESSION_SIZE must be WIDTHxHEIGHT.'
+    case "$width:$height" in
+        :*|*:|*[!0-9:]*|*:*:*) die 'CATTREE_SESSION_SIZE must be WIDTHxHEIGHT.' ;;
+    esac
+    [ "${#width}" -le 5 ] && [ "${#height}" -le 5 ] ||
+        die 'Session dimensions must be between 320 and 16384.'
+    [ "$width" -ge 320 ] && [ "$width" -le 16384 ] &&
+        [ "$height" -ge 320 ] && [ "$height" -le 16384 ] ||
+        die 'Session dimensions must be between 320 and 16384.'
+    set -- "$@" -w "$width" -h "$height"
+fi
+
+exec gamescope "$@" -- env SDL_VIDEODRIVER=x11 cattree --fullscreen

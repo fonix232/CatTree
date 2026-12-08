@@ -1,0 +1,34 @@
+pkgname=cattree
+pkgver=2026.12.0
+pkgrel=1
+pkgdesc='Controller-first Kyty homescreen and standalone Gamescope login session'
+arch=('x86_64')
+license=('GPL-3.0-or-later' 'Bitstream-Vera')
+depends=('glibc' 'gcc-libs' 'sdl3')
+optdepends=('gamescope: standalone graphical login session'
+            'xorg-xwayland: standalone Gamescope session'
+            'ffmpeg: title music fallback')
+makedepends=('cargo' 'pkgconf')
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz")
+# A local source archive. Use updpkgsums to pin the archive before sharing a recipe.
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgname-$pkgver"
+    sh packaging/cargo.sh build
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    sh packaging/cargo.sh test
+    sh packaging/session/check.sh
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    sh packaging/install.sh "$pkgdir" target/release/cattree
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 assets/DejaVu-LICENSE.txt "$pkgdir/usr/share/licenses/$pkgname/DejaVu-LICENSE.txt"
+}

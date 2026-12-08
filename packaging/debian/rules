@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+override_dh_auto_build:
+	sh packaging/cargo.sh build
+
+override_dh_auto_test:
+	sh packaging/cargo.sh test
+	sh packaging/session/check.sh
+
+override_dh_auto_clean:
+	rm -rf target
+
+override_dh_auto_install:
+	sh packaging/install.sh debian/cattree target/release/cattree

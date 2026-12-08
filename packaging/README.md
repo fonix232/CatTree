@@ -1,0 +1,75 @@
+# Linux packaging
+
+CatTree builds for x86-64 Linux as an AppImage, a Debian 13 package, a Fedora
+45 package, or an Arch package usable on Arch/CachyOS. The distro packages
+install a normal desktop launcher and an optional **CatTree** graphical login
+session. The AppImage is a desktop application and does not alter login
+sessions. Kyty is installed separately.
+
+The login entry starts standalone Gamescope on DRM. CatTree and Kyty share
+its XWayland server. Install Gamescope and XWayland to use this session;
+on Debian 13, Gamescope is in the official trixie-backports **contrib**
+component. A display manager honoring `TryExec` hides the entry if Gamescope
+is absent. CatTree does not change greeter defaults, start services, or
+configure autologin. Choose **CatTree** from the session picker when ready.
+
+The default output mode is Gamescope's detected monitor mode.
+`CATTREE_SESSION_SIZE=3440x1440` is an optional override;
+`CATTREE_FORCE_COMPOSITION=1` is a layout/artifact diagnostic, not a
+guaranteed hardware fix. For physical verification follow the smoke test
+below.
+
+## Build locally
+
+Run `sh packaging/make-source.sh /path/to/build-inputs` with Python 3 and
+Cargo. This creates the versioned, vendored source input shared by the
+recipes. To reproduce an alpha input, pass its sequence number as the
+second argument, e.g. `sh packaging/make-source.sh /path/to/build-inputs 1`.
+Use the packaging files from inside that generated archive so the
+prerelease metadata and source filename match. Build with the target
+distro's toolchain rather than unpacking a package for another distribution. Release builds use Rust 1.94+ and export
+`CATTREE_NATIVE_ATRAC9=1` so supported title music plays without FFmpeg;
+FFmpeg with ATRAC9 support is an optional fallback. Set the flag to `0` or
+omit it for an FFmpeg-only build.
+
+- **Debian 13:** install `build-essential debhelper pkgconf libsdl3-dev`
+  and a matching Cargo/Rust pair from trixie-backports. Unpack the vendored
+  source, copy `packaging/debian` to `debian`, and run
+  `dpkg-buildpackage -b -us -uc`. Install with `sudo apt install ./cattree_*_amd64.deb`.
+- **Fedora 45:** install `rpm-build gcc rust cargo SDL3-devel pkgconf-pkg-config`.
+  Run `rpmbuild -bb --define "_sourcedir /path/to/build-inputs" packaging/fedora/cattree.spec`.
+  Install with `sudo dnf install ./cattree-*.rpm`.
+- **Arch/CachyOS:** copy `packaging/arch/PKGBUILD` beside the vendored archive,
+  install `base-devel rust sdl3 pkgconf`, and run `makepkg -s` as a normal user.
+  Install with `sudo pacman -U ./cattree-*.pkg.tar.zst`.
+- **AppImage:** on Ubuntu 24.04 x86-64, install the build dependencies listed
+  in [the workflow](../.github/workflows/packages.yml). Unpack the vendored
+  archive and run `sh packaging/appimage/build.sh /path/to/artifacts`. It
+  builds and statically links SDL3, pins the packaging tools, and smoke-tests
+  the AppImage without requiring FUSE.
+
+## Graphical login smoke test
+
+On the target machine, select **CatTree** at the graphical greeter. Start
+with the standalone session and no desktop running. At the monitor's normal
+resolution and at 3440×1440 where available:
+
+1. Move the mouse from the center toward both sides. Confirm one visible,
+   moving pointer and hover selection at the pointed-to tile. Click two
+   off-center targets (for example Trophies and Control Center), then confirm
+   keyboard and controller navigation still work and the mouse can resume.
+2. Click Play on a known-good title. Verify the game is in front and receives
+   input; exit it and repeat the mouse and controller checks on the restored
+   homescreen. Check that the cursor does not persist over the game.
+3. Record invisible cursor, missing mouse events, offset click targets, and
+   any stationary greeter stripe separately. The wrapper check does not
+   exercise any of these.
+
+The packaged baseline already uses XWayland for both CatTree and Kyty.
+Before considering a native Wayland CatTree client, compare against that
+baseline without changing Kyty's backend. If native Wayland delivers
+motion/clicks but no visible pointer, try a CatTree-only drawn pointer using
+[SDL's renderer coordinates](https://wiki.libsdl.org/SDL3/SDL_ConvertEventToRenderCoordinates)
+for both drawing and hit testing. Suppress it on focus loss or when switching
+to controller navigation; do not draw a second pointer over a working native
+cursor. A drawn pointer cannot fix missing mouse events or a static stripe.

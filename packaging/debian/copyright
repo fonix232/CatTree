@@ -1,0 +1,22 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: CatTree
+Source: https://github.com/fonix232/CatTree
+
+Files: *
+Copyright: 2026 Jozsef Kiraly
+License: GPL-3+
+ CatTree is licensed under the GNU General Public License version 3, or
+ (at your option) any later version. The full license is available in
+ /usr/share/common-licenses/GPL-3 on Debian systems.
+
+Files: assets/DejaVuSans.ttf assets/DejaVu-LICENSE.txt
+Copyright: 2003 Bitstream, Inc.
+License: Bitstream-Vera
+ DejaVu changes are in the public domain. See DejaVu-LICENSE.txt shipped
+ alongside this notice for the complete terms.
+
+Files: vendor/*
+Copyright: The respective upstream authors
+License: Per-crate
+ Vendored third-party sources retain their original licenses and notices
+ within their own source directories.

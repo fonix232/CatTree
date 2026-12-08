@@ -1,0 +1,107 @@
+name: Build packages
+on:
+  workflow_call:
+    inputs:
+      alpha:
+        description: Optional alpha sequence number
+        type: string
+        default: ''
+permissions:
+  contents: read
+env:
+  RUST_TOOLCHAIN: 1.98.1
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare corresponding vendored source
+        env:
+          CATTREE_ALPHA: ${{ inputs.alpha }}
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN"
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          sh packaging/make-source.sh dist "$CATTREE_ALPHA"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cattree-source
+          path: dist/cattree-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+  native:
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: debian
+            image: debian:13
+          - target: fedora
+            image: fedora:45
+          - target: arch
+            image: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cattree-source
+          path: dist/source
+      - name: Build and verify distro package
+        env:
+          TARGET: ${{ matrix.target }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          mkdir -p dist/package
+          archive=(dist/source/cattree-*.tar.gz)
+          docker run --rm \
+            --mount "type=bind,src=$PWD/packaging,dst=/recipe,readonly" \
+            --mount "type=bind,src=$PWD/dist/source,dst=/source,readonly" \
+            --mount "type=bind,src=$PWD/dist/package,dst=/out" \
+            "$IMAGE" bash /recipe/build-native.sh "$TARGET" "/source/${archive[0]##*/}" /out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cattree-${{ matrix.target }}
+          path: dist/package/*
+          if-no-files-found: error
+          compression-level: 0
+  appimage:
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cattree-source
+          path: dist/source
+      - name: Install AppImage build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build squashfs-tools desktop-file-utils \
+            libasound2-dev libdbus-1-dev libdecor-0-dev libdrm-dev libegl1-mesa-dev \
+            libgbm-dev libgl1-mesa-dev libibus-1.0-dev libpipewire-0.3-dev libpulse-dev \
+            libudev-dev libwayland-dev libx11-dev libxcursor-dev libxext-dev libxi-dev \
+            libxinerama-dev libxkbcommon-dev libxrandr-dev libxss-dev libxtst-dev wayland-protocols
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - name: Build and verify AppImage
+        run: |
+          out="$PWD/dist/package"
+          mkdir -p "$out"
+          tar -xf dist/source/cattree-*.tar.gz
+          cd cattree-*/
+          sh packaging/appimage/build.sh "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cattree-appimage
+          path: dist/package/*.AppImage
+          if-no-files-found: error
+          compression-level: 0
