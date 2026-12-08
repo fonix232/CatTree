@@ -3,6 +3,16 @@
 Versions use `YEAR.MONTH.PATCH`. The `.0` release starts a monthly
 feature line; subsequent versions on that line are for bug fixes only.
 
+## 2026.12.0a3
+
+- Render text at the window’s pixel density, including after resizing, and keep
+  title music playing when the window loses focus.
+- Separate per-game Options, Mods and Cheats, and retain matching selections
+  when the local Kyty patch list changes.
+- Add controller button icons and a top-right clock and battery indicator.
+- Show individual local trophies with names, grades, icons and unlock status
+  when available. Fall back to recorded trophy IDs if metadata is missing.
+
 ## 2026.12.0a2
 
 - Load embedded ZAR titles and cover art for visible games, and read DDS covers.

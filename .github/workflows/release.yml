@@ -49,11 +49,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           cd dist
-          test -s "cattree-${GITHUB_REF_NAME#v}.tar.gz"
+          label=${GITHUB_REF_NAME#v}
+          test -s "cattree-$label.tar.gz"
           sha256sum --check --strict SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --prerelease --latest=false \
-            --title "CatTree ${GITHUB_REF_NAME#v}" ./*
+          notes="$RUNNER_TEMP/cattree-release-notes.md"
+          tar -xOf "cattree-$label.tar.gz" "cattree-${label%a*}/CHANGELOG.md" |
+            awk -v heading="## $label" '
+              /^## / { active = (!found && $0 == heading); if (active) found = 1; next }
+              active { print }
+            ' > "$notes"
+          grep -q '[^[:space:]]' "$notes"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$notes" --prerelease --latest=false \
+            --title "CatTree $label" ./*
   arch-feed:
     needs: publish
     permissions:

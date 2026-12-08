@@ -6,8 +6,9 @@ The first prerelease line is `2026.12.0aN`, cut from `main`. The
 sequence starts at 1, including failed builds. Do not cut a stable tag
 or a release branch for an alpha. Stable publication is not enabled.
 
-1. Dispatch **CI** for the candidate commit with **packages** checked and
-   **alpha** set to `1` (the default). This runs the same package builds,
+1. Add a matching `## YEAR.MONTH.PATCHaN` section to `CHANGELOG.md`.
+   Dispatch **CI** for the candidate commit with **packages** checked and
+   **alpha** set to the candidate number. This runs the same package builds,
    exact filename gate and checksums as the tagged release, without
    publishing or reserving a tag.
 2. After preflight passes, tag that reviewed commit on `main` with
@@ -16,7 +17,7 @@ or a release branch for an alpha. Stable publication is not enabled.
 3. **Release** checks the version and first-parent history on `main`, and
    checks the preceding tag for `a2` and later. It publishes only when all
    builds and smoke tests pass, as a GitHub prerelease, not the latest
-   stable release.
+   stable release. Release notes come from the tagged changelog section.
 
 The checked-in Cargo version remains `2026.12.0`; release filenames use
 `2026.12.0aN`. Debian 13, Fedora 45, Arch, and AppImage packages are built on
