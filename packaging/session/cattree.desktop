@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=CatTree
+Comment=Controller-first Kyty homescreen in a standalone Gamescope session
+Exec=/usr/bin/cattree-session
+TryExec=/usr/bin/gamescope
+Type=Application

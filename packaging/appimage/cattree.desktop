@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=CatTree
+Comment=Browse and launch your Kyty game library
+Exec=cattree
+Icon=cattree
+Terminal=false
+Categories=Game;Emulator;

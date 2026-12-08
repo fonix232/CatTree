@@ -1,0 +1,20 @@
+[package]
+name = "cattree-kyty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+native-atrac9 = ["dep:atrac9"]
+
+[dependencies]
+cattree-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+image_dds = { version = "0.7.2", default-features = false, features = ["ddsfile", "image"] }
+atrac9 = { version = "=0.1.1", optional = true }
+libc = "0.2"

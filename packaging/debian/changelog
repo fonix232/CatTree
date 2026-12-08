@@ -1,0 +1,5 @@
+cattree (2026.12.0-1) trixie; urgency=medium
+
+  * First CatTree release: homescreen and standalone Gamescope session.
+
+ -- fonix232 <fonix232@gmail.com>  Tue, 08 Dec 2026 00:00:00 +0000
