@@ -21,6 +21,15 @@ fi
 if [ "$number" != 1 ]; then
     previous="refs/tags/v${version}a$((number - 1))"
     prior_commit=$(git rev-parse "$previous^{commit}")
+    # For alpha 3 only, accept the rewritten alpha 2 commit as the parent
+    # anchor. The published tag still points to the original commit.
+    if [ "$tag" = v2026.12.0a3 ] &&
+        [ "$prior_commit" = 7b584c1c92e9cc872c39b7cdd4f01252b01310a3 ]; then
+        rewritten=876159dc94ee597ec19b31688ced04915c855658
+        if [ "$(git rev-parse "$prior_commit^{tree}")" = "$(git rev-parse "$rewritten^{tree}")" ]; then
+            prior_commit=$rewritten
+        fi
+    fi
     if [ "$prior_commit" = "$commit" ] ||
         ! git rev-list --first-parent "$commit" | grep -Fx "$prior_commit" > /dev/null; then
         echo "Expected $previous to be on the preceding history." >&2
