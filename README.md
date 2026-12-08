@@ -22,6 +22,8 @@ separately; CatTree’s arm64 builds do not include an emulator.
 | Fedora 45 | `sudo dnf install ./cattree-*.rpm` |
 | Arch / CachyOS (amd64), Arch Linux ARM (arm64) | `sudo pacman -U ./cattree-*.pkg.tar.zst` |
 
+For automatic Arch/CachyOS updates, add the [signed CatTree package feed](packaging/pacman/README.md).
+
 Run `cattree` from your desktop, or select **CatTree** at the login screen
 with a distro package to start a standalone session. The login session
 needs Gamescope and XWayland installed; on Debian 13, Gamescope is in

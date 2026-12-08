@@ -1,0 +1,68 @@
+name: Update Arch package feed
+on:
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      CATTREE_PACMAN_SIGNING_KEY:
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: cattree-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the newest published alpha
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft == false and .prerelease == true) | .tag_name' \
+            | grep -E '^v[1-9][0-9]{3}\.(1[0-2]|[1-9])\.(0|[1-9][0-9]*)a[1-9][0-9]{0,5}$' \
+            | sort -V | tail -n 1)
+          test -n "$tag"
+          prefix="cattree-${tag#v}"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir feed-assets \
+            --pattern SHA256SUMS --pattern "$prefix-arch.*.pkg.tar.zst"
+          printf 'tag=%s\n' "$tag" >>"$GITHUB_OUTPUT"
+      - name: Install package repository tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pacman-package-manager libarchive-tools makepkg
+      - name: Sign packages and repository indexes
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          SIGNING_KEY: ${{ secrets.CATTREE_PACMAN_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SIGNING_KEY"
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$SIGNING_KEY" | gpg --batch --import
+          unset SIGNING_KEY
+          bash packaging/pacman/build-feed.sh "$TAG" feed-assets site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deploy
