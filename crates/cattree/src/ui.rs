@@ -1,4 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::{
+    bindings::{Action, Bindings, Device, Input},
+    controllers::{BatteryState, ControllerStatus, Controllers},
+    input_settings::{self, DEVICES, InputSettings},
+};
+mod input_view;
+use input_view::*;
+
 use cattree_core::{Game, Launch, Overrides};
 use cattree_kyty::{
     config::Config,
@@ -10,7 +18,7 @@ use fontdue::{Font, FontSettings};
 use sdl3::audio::{AudioFormat, AudioSpec, AudioStreamOwner};
 use sdl3::{
     event::Event,
-    gamepad::{Axis, Button},
+    gamepad::{Axis, Button, ButtonLabel},
     keyboard::Keycode,
     mouse::MouseButton,
     pixels::{Color, PixelFormat},
@@ -179,6 +187,7 @@ enum Page {
     Trophies,
     Control,
     Options,
+    Inputs,
 }
 enum Act {
     Prev,
@@ -186,24 +195,95 @@ enum Act {
     Up,
     Down,
     OptionRow(usize),
-    Options,
+    InputRow(usize),
+    InputDevice(usize),
+    InputEdit(usize),
+    Home(HomeFocus),
+    OpenInputs,
     Play,
-    Trophies,
-    Control,
     ToggleMusic,
     Back,
     Quit,
     None,
 }
 
+impl From<Action> for Act {
+    fn from(action: Action) -> Self {
+        match action {
+            Action::Prev => Self::Prev,
+            Action::Next => Self::Next,
+            Action::Up => Self::Up,
+            Action::Down => Self::Down,
+            Action::Play => Self::Play,
+            Action::Back => Self::Back,
+            Action::ToggleMusic => Self::ToggleMusic,
+        }
+    }
+}
 const OPTION_ROWS: usize = 7;
 const OPTION_Y: i32 = 142;
 const OPTION_STEP: i32 = 39;
-const OPTIONS_TILE: (i32, i32, u32, u32) = (392, 388, 153, 48);
 const OPTION_BACK: (i32, i32, u32, u32) = (885, 91, 142, 36);
-fn options_tile() -> Rect {
-    let (x, y, w, h) = OPTIONS_TILE;
-    Rect::new(x, y, w, h)
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HomeFocus {
+    Rail,
+    Play,
+    Options,
+    Trophies,
+    Control,
+    Inputs,
+}
+impl HomeFocus {
+    fn entries(has_games: bool) -> &'static [Self] {
+        use HomeFocus::*;
+        if has_games {
+            &[Play, Options, Trophies, Control, Inputs]
+        } else {
+            &[Control, Inputs]
+        }
+    }
+    fn initial(has_games: bool) -> Self {
+        if has_games { Self::Rail } else { Self::Control }
+    }
+    fn vertical(self, down: bool, has_games: bool) -> Self {
+        match (self, down, has_games) {
+            (Self::Rail, true, true) => Self::Play,
+            (_, false, true) => Self::Rail,
+            _ => self,
+        }
+    }
+    fn horizontal(self, next: bool, has_games: bool) -> Self {
+        let entries = Self::entries(has_games);
+        let Some(index) = entries.iter().position(|entry| *entry == self) else {
+            return self;
+        };
+        let j = if next {
+            (index + 1).min(entries.len() - 1)
+        } else {
+            index.saturating_sub(1)
+        };
+        entries[j]
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Rail => "",
+            Self::Play => "Play",
+            Self::Options => "Options",
+            Self::Trophies => "Trophies",
+            Self::Control => "Control Center",
+            Self::Inputs => "Input Settings",
+        }
+    }
+}
+fn home_entry(index: usize) -> Rect {
+    Rect::new(64 + 211 * index as i32, 388, 195, 48)
+}
+fn home_hit(point: (i32, i32), has_games: bool) -> Option<HomeFocus> {
+    HomeFocus::entries(has_games)
+        .iter()
+        .enumerate()
+        .find_map(|(index, &entry)| home_entry(index).contains_point(point).then_some(entry))
 }
 fn options_back() -> Rect {
     let (x, y, w, h) = OPTION_BACK;
@@ -421,13 +501,12 @@ pub fn run(
 ) -> Result<Option<Launch>> {
     let sdl = sdl3::init()?;
     let video = sdl.video()?;
-    let pad = sdl.gamepad()?;
-    let mut pads = HashMap::new();
-    for id in pad.gamepads().unwrap_or_default() {
-        if let Ok(g) = pad.open(id) {
-            pads.insert(id, g);
-        }
-    }
+    let mut pads = Controllers::new(sdl.gamepad()?);
+    let mut inputs = InputSettings::load(is_demo);
+    let mut inputs_from = Page::Home;
+    let mut control_row_selected = 0;
+    let mut controller = pads.active_status();
+    let mut checked_power = Instant::now();
     let mut builder = video.window("CatTree", 1280, 536);
     builder.resizable().position_centered().high_pixel_density();
     if fullscreen {
@@ -445,6 +524,7 @@ pub fn run(
         .unwrap_or(0);
     let mut first = i.saturating_sub(PER_ROW - 1);
     let mut page = Page::Home;
+    let mut home_focus = HomeFocus::initial(!games.is_empty());
     let mut menu: Option<GameMenu> = None;
     let mut options_job: Option<OptionsJob> = None;
     let mut notice = short(status, 84);
@@ -464,8 +544,19 @@ pub fn run(
     let mut has_focus = true;
     let mut play_music = cfg.title_music && cfg.title_music_volume != 0;
     loop {
+        if inputs.tick() {
+            dirty = true;
+        }
+        if page == Page::Control && checked_power.elapsed() >= Duration::from_secs(1) {
+            checked_power = Instant::now();
+            let observed = pads.active_status();
+            if observed != controller {
+                controller = observed;
+                dirty = true;
+            }
+        }
         if let Some(pending) = &options_job {
-            if i != pending.selected || page != Page::Home {
+            if i != pending.selected || page != Page::Home || home_focus != HomeFocus::Options {
                 options_job = None;
                 notice.clear();
                 dirty = true;
@@ -564,11 +655,16 @@ pub fn run(
                 i,
                 first,
                 page,
+                home_focus,
                 menu.as_ref(),
                 &notice,
                 animate_at.elapsed(),
                 is_demo,
                 play_music,
+                &inputs,
+                &pads,
+                controller.as_ref(),
+                control_row_selected,
             )?;
             if let Some(path) = frame {
                 c.read_pixels(None)?.save_bmp(path)?;
@@ -600,6 +696,10 @@ pub fn run(
                 ..
             } => {
                 has_focus = false;
+                if inputs.capture.is_some() {
+                    inputs.cancel("Window lost focus. Mapping cancelled.");
+                    dirty = true;
+                }
                 audio = None;
                 Act::None
             }
@@ -618,43 +718,75 @@ pub fn run(
                 keycode: Some(k),
                 repeat,
                 ..
-            } => match k {
-                Keycode::Up | Keycode::W => Act::Up,
-                Keycode::Down | Keycode::S => Act::Down,
-                Keycode::O if !repeat => Act::Options,
-                Keycode::Left | Keycode::A => Act::Prev,
-                Keycode::Right | Keycode::D => Act::Next,
-                Keycode::Return | Keycode::KpEnter | Keycode::Space if !repeat => Act::Play,
-                Keycode::T if !repeat => Act::Trophies,
-                Keycode::M if !repeat => Act::ToggleMusic,
-                Keycode::Tab if !repeat => Act::Control,
-                Keycode::Escape if !repeat => Act::Back,
-                _ => Act::None,
-            },
+            } => {
+                if inputs.capture.is_some() {
+                    if !repeat {
+                        if k == Keycode::Escape {
+                            inputs.cancel("Mapping cancelled.");
+                        } else {
+                            inputs.record(Input::Key(k), is_demo);
+                        }
+                        dirty = true;
+                    }
+                    Act::None
+                } else if k == Keycode::Escape {
+                    if repeat { Act::None } else { Act::Back }
+                } else {
+                    Prompts {
+                        pads: &pads,
+                        bindings: &inputs.bindings,
+                    }
+                    .action(Input::Key(k))
+                    .filter(|a| !repeat || a.repeats())
+                    .map_or(Act::None, Act::from)
+                }
+            }
             Event::GamepadAdded { which, .. } => {
-                if let Ok(g) = pad.open(which) {
-                    pads.insert(which, g);
+                if pads.add(which) {
+                    controller = pads.active_status();
+                    dirty = true;
                 }
                 Act::None
             }
             Event::GamepadRemoved { which, .. } => {
-                pads.remove(&which);
+                if pads.remove(which) {
+                    if pads.active_id().is_none() && inputs.capture.is_some() && inputs.device == 0
+                    {
+                        inputs.cancel("Controller disconnected. No changes made.");
+                    }
+                    controller = pads.active_status();
+                    dirty = true;
+                }
                 axes.retain(|(id, _), _| *id != which);
                 Act::None
             }
-            Event::GamepadButtonDown { button, .. } => match button {
-                Button::DPadUp => Act::Up,
-                Button::DPadDown => Act::Down,
-                Button::West | Button::Start => Act::Options,
-                Button::DPadLeft => Act::Prev,
-                Button::DPadRight => Act::Next,
-                Button::South => Act::Play,
-                Button::East => Act::Back,
-                Button::North => Act::Trophies,
-                Button::LeftShoulder if page == Page::Control => Act::ToggleMusic,
-                Button::Guide => Act::Control,
-                _ => Act::None,
-            },
+            Event::GamepadRemapped { .. } => {
+                dirty = true;
+                Act::None
+            }
+            Event::GamepadButtonDown { which, button, .. } => {
+                let old = pads.active_id();
+                if !pads.note_activity(which) {
+                    continue;
+                }
+                if old != pads.active_id() {
+                    controller = pads.active_status();
+                    dirty = true;
+                }
+                if inputs.capture.is_some() {
+                    // Capture the physical button; this event must not also navigate or launch.
+                    inputs.record(Input::Button(button), is_demo);
+                    dirty = true;
+                    Act::None
+                } else {
+                    Prompts {
+                        pads: &pads,
+                        bindings: &inputs.bindings,
+                    }
+                    .action(Input::Button(button))
+                    .map_or(Act::None, Act::from)
+                }
+            }
             Event::GamepadAxisMotion {
                 which,
                 axis: axis @ (Axis::LeftX | Axis::LeftY),
@@ -662,9 +794,6 @@ pub fn run(
                 ..
             } => {
                 let vertical = axis == Axis::LeftY;
-                if vertical && page != Page::Options {
-                    continue;
-                }
                 let old = axes.entry((which, vertical)).or_insert(0);
                 let next = if value > 17000 {
                     1
@@ -687,25 +816,55 @@ pub fn run(
                     Act::None
                 };
                 *old = next;
-                a
+                if matches!(a, Act::None)
+                    || inputs.capture.is_some()
+                    || (vertical && page == Page::Trophies)
+                {
+                    Act::None
+                } else {
+                    let old = pads.active_id();
+                    if !pads.note_activity(which) {
+                        continue;
+                    }
+                    if old != pads.active_id() {
+                        controller = pads.active_status();
+                        dirty = true;
+                    }
+                    a
+                }
             }
             Event::MouseMotion { x, y, .. } => {
                 last_motion = Instant::now();
                 cursor.show_cursor(true);
-                if page == Page::Options {
+                if page == Page::Inputs && inputs.capture.is_none() && inputs.edit.is_none() {
+                    let p = pointer(&c, x, y);
+                    if let Some(row) =
+                        (0..input_settings::ROWS).find(|&j| input_row(j).contains_point(p))
+                        && inputs.first + row != inputs.selected
+                    {
+                        inputs.select(inputs.first + row);
+                        dirty = true;
+                    }
+                } else if page == Page::Options {
                     if let Some(m) = &mut menu
                         && let Some(j) = option_hit(pointer(&c, x, y), m.first, m.len())
                     {
                         m.select(j);
                         dirty = true;
                     }
-                } else if page == Page::Home
-                    && let Some(j) = card_hit(pointer(&c, x, y), first, games.len())
-                    && i != j
-                {
-                    i = j;
-                    dirty = true;
-                    animate_at = Instant::now();
+                } else if page == Page::Home {
+                    let p = pointer(&c, x, y);
+                    if let Some(entry) = home_hit(p, !games.is_empty()) {
+                        dirty |= home_focus != entry;
+                        home_focus = entry;
+                    } else if let Some(j) = card_hit(p, first, games.len()) {
+                        dirty |= home_focus != HomeFocus::Rail || i != j;
+                        home_focus = HomeFocus::Rail;
+                        if i != j {
+                            i = j;
+                            animate_at = Instant::now();
+                        }
+                    }
                 }
                 Act::None
             }
@@ -717,7 +876,28 @@ pub fn run(
                 ..
             } => {
                 let p = pointer(&c, x, y);
-                if page == Page::Options {
+                if page == Page::Inputs {
+                    if input_back().contains_point(p) {
+                        Act::Back
+                    } else if inputs.capture.is_some() {
+                        Act::None
+                    } else if inputs.edit.is_some() {
+                        (0..3)
+                            .find(|&index| input_edit(index).contains_point(p))
+                            .map_or(Act::None, Act::InputEdit)
+                    } else if let Some(tab) =
+                        (0..DEVICES.len()).find(|&j| input_tab(j).contains_point(p))
+                    {
+                        Act::InputDevice(tab)
+                    } else if let Some(row) =
+                        (0..input_settings::ROWS).find(|&j| input_row(j).contains_point(p))
+                        && inputs.first + row <= Action::ALL.len()
+                    {
+                        Act::InputRow(inputs.first + row)
+                    } else {
+                        Act::None
+                    }
+                } else if page == Page::Options {
                     if options_back().contains_point(p) {
                         Act::Back
                     } else {
@@ -725,39 +905,127 @@ pub fn run(
                             .and_then(|m| option_hit(p, m.first, m.len()))
                             .map_or(Act::None, Act::OptionRow)
                     }
-                } else if page == Page::Control && Rect::new(261, 282, 540, 52).contains_point(p) {
-                    Act::ToggleMusic
+                } else if page == Page::Control {
+                    if control_row(0).contains_point(p) {
+                        control_row_selected = 0;
+                        Act::ToggleMusic
+                    } else if control_row(1).contains_point(p) {
+                        control_row_selected = 1;
+                        Act::OpenInputs
+                    } else {
+                        Act::Back
+                    }
                 } else if page != Page::Home {
                     Act::Back
-                } else if Rect::new(64, 388, 143, 48).contains_point(p) {
-                    Act::Play
-                } else if Rect::new(223, 388, 153, 48).contains_point(p) {
-                    Act::Trophies
-                } else if options_tile().contains_point(p) {
-                    Act::Options
-                } else if Rect::new(1040, 25, 184, 55).contains_point(p) {
-                    Act::Control
+                } else if let Some(entry) = home_hit(p, !games.is_empty()) {
+                    home_focus = entry;
+                    Act::Home(entry)
                 } else if let Some(j) = card_hit(p, first, games.len()) {
+                    home_focus = HomeFocus::Rail;
                     i = j;
                     dirty = true;
-                    if clicks > 1 { Act::Play } else { Act::None }
+                    if clicks > 1 {
+                        Act::Home(HomeFocus::Rail)
+                    } else {
+                        Act::None
+                    }
                 } else {
                     Act::None
                 }
             }
-            Event::MouseWheel { y, .. } if y != 0.0 => {
-                if page == Page::Options {
-                    if y > 0.0 { Act::Up } else { Act::Down }
-                } else if y > 0.0 {
-                    Act::Prev
+            Event::MouseButtonDown { mouse_btn, .. } => {
+                if inputs.capture.is_some() {
+                    inputs.record(Input::Mouse(mouse_btn), is_demo);
+                    dirty = true;
+                    Act::None
                 } else {
-                    Act::Next
+                    inputs
+                        .bindings
+                        .action(Input::Mouse(mouse_btn))
+                        .map_or(Act::None, Act::from)
+                }
+            }
+            Event::MouseWheel { y, .. } if y != 0.0 && inputs.capture.is_none() => {
+                if matches!(page, Page::Options | Page::Inputs | Page::Control) {
+                    if y > 0.0 { Act::Up } else { Act::Down }
+                } else {
+                    if page == Page::Home && !games.is_empty() {
+                        dirty |= home_focus != HomeFocus::Rail;
+                        home_focus = HomeFocus::Rail;
+                    }
+                    if y > 0.0 { Act::Prev } else { Act::Next }
                 }
             }
             _ => Act::None,
         };
+        let act = match (act, page, control_row_selected) {
+            (Act::Play, Page::Home, _) => Act::Home(home_focus),
+            (Act::Play, Page::Control, 0) => Act::ToggleMusic,
+            (Act::Play, Page::Control, _) => Act::OpenInputs,
+            (act, _, _) => act,
+        };
         match act {
-            Act::Options if !games.is_empty() && page == Page::Home => {
+            act if page == Page::Inputs => {
+                match act {
+                    Act::Quit => return Ok(None),
+                    Act::Back if inputs.capture.is_some() => inputs.cancel("Mapping cancelled."),
+                    Act::Back if inputs.edit.is_some() => inputs.edit = None,
+                    Act::Back => page = inputs_from,
+                    Act::Prev | Act::Next | Act::Up | Act::Down if inputs.edit.is_some() => {
+                        let edit = inputs.edit.unwrap_or_default();
+                        inputs.edit = Some(if matches!(act, Act::Prev | Act::Up) {
+                            edit.saturating_sub(1)
+                        } else {
+                            (edit + 1).min(2)
+                        });
+                    }
+                    Act::Play | Act::InputEdit(_) if inputs.edit.is_some() => {
+                        let edit = match act {
+                            Act::InputEdit(row) => row,
+                            _ => inputs.edit.unwrap_or_default(),
+                        };
+                        if edit == 0 {
+                            inputs.activate(pads.active_id().is_some(), is_demo);
+                        } else {
+                            inputs.change_current(edit == 2, is_demo);
+                            inputs.edit = None;
+                        }
+                    }
+                    Act::Up => inputs.select(inputs.selected.saturating_sub(1)),
+                    Act::Down => inputs.select(inputs.selected + 1),
+                    Act::Prev => inputs.choose_device(inputs.device.saturating_sub(1)),
+                    Act::Next => inputs.choose_device(inputs.device + 1),
+                    Act::InputDevice(index) => inputs.choose_device(index),
+                    Act::Play | Act::InputRow(_) => {
+                        if let Act::InputRow(index) = act {
+                            inputs.select(index);
+                        }
+                        if inputs.selected == Action::ALL.len() {
+                            inputs.activate(pads.active_id().is_some(), is_demo);
+                        } else {
+                            inputs.edit = Some(0);
+                        }
+                    }
+                    _ => continue,
+                }
+                dirty = true;
+            }
+            Act::Home(HomeFocus::Inputs) | Act::OpenInputs => {
+                inputs_from = page;
+                inputs.open(pads.active_id().is_some());
+                page = Page::Inputs;
+                dirty = true;
+            }
+            Act::Up | Act::Down if page == Page::Control => {
+                control_row_selected = usize::from(matches!(act, Act::Down));
+                dirty = true;
+            }
+            Act::Up | Act::Down if page == Page::Home => {
+                let next = home_focus.vertical(matches!(act, Act::Down), !games.is_empty());
+                dirty |= home_focus != next;
+                home_focus = next;
+            }
+            Act::Home(HomeFocus::Options) if !games.is_empty() => {
                 let opened = if is_demo {
                     Ok((
                         Overrides::default(),
@@ -792,7 +1060,7 @@ pub fn run(
                 let g = &games[i].launch;
                 match act {
                     Act::Quit => return Ok(None),
-                    Act::Back | Act::Options => {
+                    Act::Back => {
                         page = Page::Home;
                         menu = None;
                     }
@@ -836,6 +1104,7 @@ pub fn run(
                             Row::PlayOnce => {
                                 drop(audio.take());
                                 drop(job.take());
+                                pads.clear();
                                 let mut launch = g.clone();
                                 launch.once = Some(m.draft.clone());
                                 return Ok(Some(launch));
@@ -847,7 +1116,12 @@ pub fn run(
                 }
                 dirty = true;
             }
-            Act::Prev | Act::Next if page != Page::Control && !games.is_empty() => {
+            Act::Prev | Act::Next if page == Page::Home && home_focus != HomeFocus::Rail => {
+                let next = home_focus.horizontal(matches!(act, Act::Next), !games.is_empty());
+                dirty |= home_focus != next;
+                home_focus = next;
+            }
+            Act::Prev | Act::Next if page == Page::Home && !games.is_empty() => {
                 let j = if matches!(act, Act::Prev) {
                     i.saturating_sub(1)
                 } else {
@@ -865,27 +1139,24 @@ pub fn run(
                     dirty = true;
                 }
             }
-            Act::Play if page == Page::Home && !games.is_empty() => {
+            Act::Home(HomeFocus::Rail | HomeFocus::Play) if !games.is_empty() => {
                 if is_demo {
                     notice = "Preview only. Run without --demo to launch your games.".into();
                     dirty = true;
                 } else {
                     drop(audio.take());
                     drop(job.take());
+                    pads.clear();
                     let g = &games[i].launch;
                     return Ok(Some(g.clone()));
                 }
             }
-            Act::Play | Act::Back if page != Page::Home => {
+            Act::Back if page != Page::Home => {
                 page = Page::Home;
                 dirty = true;
             }
-            Act::Trophies if !games.is_empty() => {
-                page = if page == Page::Trophies {
-                    Page::Home
-                } else {
-                    Page::Trophies
-                };
+            Act::Home(HomeFocus::Trophies) if !games.is_empty() => {
+                page = Page::Trophies;
                 dirty = true;
             }
             Act::ToggleMusic if !is_demo => {
@@ -903,12 +1174,11 @@ pub fn run(
                 };
                 dirty = true;
             }
-            Act::Control => {
-                page = if page == Page::Control {
-                    Page::Home
-                } else {
-                    Page::Control
-                };
+            Act::Home(HomeFocus::Control) => {
+                controller = pads.active_status();
+                checked_power = Instant::now();
+                control_row_selected = 0;
+                page = Page::Control;
                 dirty = true;
             }
             Act::Back if options_job.is_some() => {
@@ -950,11 +1220,16 @@ fn draw<'a>(
     i: usize,
     first: usize,
     page: Page,
+    home_focus: HomeFocus,
     menu: Option<&GameMenu>,
     status: &str,
     elapsed: Duration,
     is_demo: bool,
     play_music: bool,
+    inputs: &InputSettings,
+    pads: &Controllers,
+    controller: Option<&ControllerStatus>,
+    control_row_selected: usize,
 ) -> Result<()> {
     c.set_draw_color(Color::RGB(7, 12, 24));
     c.clear();
@@ -992,7 +1267,10 @@ fn draw<'a>(
         (269, 39),
         pale,
     )?;
-    text.draw(c, tc, "CONTROL CENTER  +", 16, (1038, 37), accent)?;
+    let prompts = Prompts {
+        pads,
+        bindings: &inputs.bindings,
+    };
     if games.is_empty() {
         text.draw(c, tc, "Your library is empty", 34, (64, 173), white)?;
         text.draw(
@@ -1034,7 +1312,11 @@ fn draw<'a>(
             fill(
                 c,
                 Rect::new(x - 4, y - 4, CARD_W + 8, CARD_H + 8),
-                Color::RGB(140, 204, 255),
+                if home_focus == HomeFocus::Rail {
+                    Color::RGB(140, 204, 255)
+                } else {
+                    Color::RGB(71, 105, 147)
+                },
             )?;
         }
         fill(c, Rect::new(x, y, CARD_W, CARD_H), Color::RGB(r, b, k))?;
@@ -1088,16 +1370,6 @@ fn draw<'a>(
             (65, 343),
             pale,
         )?;
-        fill(c, Rect::new(64, 388, 143, 48), Color::RGB(214, 236, 255))?;
-        text.draw(c, tc, "Play", 19, (113, 399), (15, 28, 47))?;
-        fill(
-            c,
-            Rect::new(223, 388, 153, 48),
-            Color::RGBA(126, 166, 214, 66),
-        )?;
-        text.draw(c, tc, "Trophies", 18, (261, 400), white)?;
-        fill(c, options_tile(), Color::RGBA(126, 166, 214, 66))?;
-        text.draw(c, tc, "Options", 18, (435, 400), white)?;
         text.draw(
             c,
             tc,
@@ -1107,20 +1379,50 @@ fn draw<'a>(
             pale,
         )?;
     }
+    for (index, &entry) in HomeFocus::entries(!games.is_empty()).iter().enumerate() {
+        let rect = home_entry(index);
+        let focused = home_focus == entry;
+        fill(
+            c,
+            rect,
+            if focused {
+                Color::RGB(214, 236, 255)
+            } else {
+                Color::RGBA(126, 166, 214, 80)
+            },
+        )?;
+        text.draw(
+            c,
+            tc,
+            entry.label(),
+            18,
+            (rect.x() + 18, rect.y() + 11),
+            if focused { (15, 28, 47) } else { white },
+        )?;
+    }
     fill(c, Rect::new(0, 473, W, 63), Color::RGBA(4, 10, 21, 213))?;
-    text.draw(
-        c,
-        tc,
-        "A/Enter Play   •   X/O Options   •   Y/T Trophies   •   PS/Tab Controls   •   B/Esc Back",
-        15,
-        (64, 491),
-        pale,
-    )?;
+    for (offset, label) in [
+        format!(
+            "{}   {}  Move",
+            prompts.nav(Action::Up, Action::Down),
+            prompts.nav(Action::Prev, Action::Next)
+        ),
+        format!("{}  Select", short(&prompts.hint(Action::Play), 15)),
+        format!("{}  Back", short(&prompts.hint(Action::Back), 15)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        text.draw(c, tc, &label, 15, (64 + offset as i32 * 220, 491), pale)?;
+    }
     if !status.is_empty() {
         text.draw(c, tc, status, 15, (64, 445), accent)?;
     }
     if page != Page::Home {
         fill(c, Rect::new(0, 0, W, H), Color::RGBA(3, 7, 14, 188))?;
+        if page == Page::Inputs {
+            return draw_input_settings(c, tc, text, inputs, &prompts);
+        }
         if let Some(m) = menu.filter(|_| page == Page::Options) {
             let rect = Rect::new(227, 63, 826, 411);
             fill(c, rect, Color::RGB(16, 28, 47))?;
@@ -1149,7 +1451,13 @@ fn draw<'a>(
             text.draw(
                 c,
                 tc,
-                "↑↓ Navigate   ←→ / click Edit   A / Enter Select   B / Esc Back",
+                &format!(
+                    "{} Navigate   {} Edit   {} Select   {} Back",
+                    prompts.nav(Action::Up, Action::Down),
+                    prompts.nav(Action::Prev, Action::Next),
+                    prompts.hint(Action::Play),
+                    prompts.hint(Action::Back)
+                ),
                 14,
                 (251, 445),
                 pale,
@@ -1170,27 +1478,37 @@ fn draw<'a>(
         c.draw_rect(rect)?;
         if page == Page::Control {
             text.draw(c, tc, "Control Center", 34, (265, 137), white)?;
-            text.draw(c, tc, "Home", 22, (265, 211), accent)?;
+            text.draw(c, tc, &controller_line(controller), 18, (265, 195), accent)?;
+            for (index, label) in [
+                if play_music {
+                    "Title music: on"
+                } else {
+                    "Title music: off"
+                },
+                "Input Settings",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = control_row(index);
+                fill(
+                    c,
+                    r,
+                    if index == control_row_selected {
+                        Color::RGB(61, 94, 139)
+                    } else {
+                        Color::RGB(24, 39, 64)
+                    },
+                )?;
+                text.draw(c, tc, label, 18, (279, r.y() + 7), white)?;
+            }
             text.draw(
                 c,
                 tc,
-                "In-game controls stay with Kyty in this build.",
-                18,
-                (265, 262),
+                "Homescreen input only. In-game controls stay with Kyty.",
+                15,
+                (265, 337),
                 pale,
-            )?;
-            let label = if play_music {
-                "Title music: on"
-            } else {
-                "Title music: off"
-            };
-            text.draw(
-                c,
-                tc,
-                &format!("{label}   /   L1, M or click"),
-                18,
-                (265, 295),
-                accent,
             )?;
         } else {
             text.draw(c, tc, "Trophies", 34, (265, 136), white)?;
@@ -1228,7 +1546,14 @@ fn draw<'a>(
                 text.draw(c, tc, &groups, 16, (265, 292), pale)?;
             }
         }
-        text.draw(c, tc, "B / Esc / click to go back", 16, (265, 376), pale)?;
+        text.draw(
+            c,
+            tc,
+            &format!("{}  Back", prompts.hint(Action::Back)),
+            16,
+            (265, 376),
+            pale,
+        )?;
     }
     Ok(())
 }
@@ -1261,6 +1586,67 @@ fn demo() -> Vec<Game> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn home_controller_focus_reaches_every_entry_and_clamps() {
+        use HomeFocus::*;
+        let mut focus = HomeFocus::initial(true);
+        assert_eq!(focus, Rail);
+        assert_eq!(focus.horizontal(true, true), Rail);
+        focus = focus.vertical(true, true);
+        for (index, entry) in [Play, Options, Trophies, Control, Inputs]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(focus, entry);
+            let rect = home_entry(index);
+            assert_eq!(home_hit((rect.x() + 4, rect.y() + 4), true), Some(entry));
+            focus = focus.horizontal(true, true);
+        }
+        assert_eq!(focus, Inputs);
+        assert_eq!(focus.vertical(false, true), Rail);
+    }
+
+    #[test]
+    fn empty_home_keeps_global_entries_reachable() {
+        use HomeFocus::*;
+        let focus = HomeFocus::initial(false);
+        assert_eq!(focus, Control);
+        assert_eq!(focus.vertical(false, false), Control);
+        assert_eq!(focus.vertical(true, false), Control);
+        assert_eq!(focus.horizontal(false, false), Control);
+        assert_eq!(focus.horizontal(true, false), Inputs);
+        assert_eq!(Inputs.horizontal(false, false), Control);
+        let rect = home_entry(2);
+        assert_eq!(home_hit((rect.x() + 4, rect.y() + 4), false), None);
+    }
+
+    #[test]
+    fn face_positions_and_battery_prompts_are_truthful() {
+        use crate::controllers::Battery;
+        assert_eq!(label_text(ButtonLabel::Cross), "Cross");
+        assert_eq!(label_text(ButtonLabel::A), "A");
+        assert_eq!(physical(Button::East, true), Button::South);
+        assert_eq!(physical(Button::South, true), Button::East);
+        assert_eq!(controller_line(None), "No controller detected");
+        let controller = |battery| ControllerStatus {
+            name: Some("DualSense".into()),
+            battery,
+        };
+        assert_eq!(
+            controller_line(Some(&controller(None))),
+            "DualSense • Battery not reported"
+        );
+        for (state, percent, expected) in [
+            (BatteryState::OnBattery, Some(0), "Discharging · 0%"),
+            (BatteryState::Charging, Some(52), "Charging · 52%"),
+            (BatteryState::Charged, None, "Full"),
+        ] {
+            assert_eq!(
+                controller_line(Some(&controller(Some(Battery { state, percent })))),
+                format!("DualSense • {expected}")
+            );
+        }
+    }
     #[test]
     fn optional_title_music_plays_through_sdl() {
         let Some(path) = std::env::var_os("CATTREE_MEDIA_TEST_SAMPLE") else {
