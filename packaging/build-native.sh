@@ -79,9 +79,13 @@ case "$kind" in
         cp packaging/arch/PKGBUILD "$work/makepkg/"
         cp "$src" "$work/makepkg/"
         chown -R builder:builder "$work"
-        (cd "$work/makepkg"; runuser -u builder -- makepkg --noconfirm)
+        # Arch Linux ARM defaults to xz; produce the same real zstd format on both targets.
+        (cd "$work/makepkg"; runuser -u builder -- env PKGEXT=.pkg.tar.zst makepkg --noconfirm)
         package=("$work"/makepkg/cattree-*-"$native_arch".pkg.tar.zst)
-        [ "${#package[@]}" -eq 1 ]
+        if [ "${#package[@]}" -ne 1 ]; then
+            printf 'Expected one Arch %s zstd package; found %s.\n' "$native_arch" "${#package[@]}" >&2
+            exit 1
+        fi
         filename="cattree-$label-arch.$asset_arch.pkg.tar.zst"
         mkdir "$work/install"
         bsdtar -xf "${package[0]}" -C "$work/install"
