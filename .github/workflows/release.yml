@@ -54,3 +54,12 @@ jobs:
           sha256sum --check --strict SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --prerelease --latest=false \
             --title "CatTree ${GITHUB_REF_NAME#v}" ./*
+  arch-feed:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/arch-feed.yml
+    secrets:
+      CATTREE_PACMAN_SIGNING_KEY: ${{ secrets.CATTREE_PACMAN_SIGNING_KEY }}
