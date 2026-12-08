@@ -1258,13 +1258,13 @@ fn draw<'a>(
     let white = (241, 248, 255);
     let pale = (164, 185, 215);
     let accent = (134, 199, 255);
-    text.draw(c, tc, "CAT  /  TREE", 20, (64, 33), white)?;
+    text.draw(c, tc, "catTREE", 20, (64, 33), white)?;
     text.draw(
         c,
         tc,
         if is_demo { "PREVIEW" } else { "LIBRARY" },
         14,
-        (269, 39),
+        (184, 39),
         pale,
     )?;
     let prompts = Prompts {
