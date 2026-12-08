@@ -32,11 +32,16 @@ For other locations, copy [config.example.json](config.example.json) to
 `~/.config/cattree/config.json` and edit `game_dirs`. CatTree imports
 Kyty’s saved profile without starting Qt or editing `Kyty.ini`.
 
-- **Play:** Cross / Enter, or click Play.
-- **Options:** controller Options / Square, **O**, or click Options. Save
-  per game, play once, or reset. Only matching local cheats can be edited.
-- **Trophies:** Triangle / **T**. **Control Center:** PS / Tab on the
-  homescreen. While playing, the PS button still belongs to Kyty.
+Use the D-pad, left stick, or arrow keys to move. Move down from the
+game shelf to **Play**, **Options**, **Trophies**, **Control Center**, and
+**Input Settings**. Select an entry with Cross / Enter, or click it.
+Back returns to the entry you opened.
+
+- **Options** saves settings per game, plays once, or resets; only matching
+  local cheats can be edited.
+- **Control Center** shows the active controller’s battery when available.
+- **Input Settings** remaps navigation, Select, Back and title music for
+  CatTree only. While playing, the PS button still belongs to Kyty.
 
 ![Per-game Options panel](docs/screenshots/options.webp)
 

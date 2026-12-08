@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod bindings;
+mod controllers;
+mod input_settings;
 mod ui;
 
 use cattree_core::Launch;

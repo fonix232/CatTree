@@ -73,3 +73,21 @@ motion/clicks but no visible pointer, try a CatTree-only drawn pointer using
 for both drawing and hit testing. Suppress it on focus loss or when switching
 to controller navigation; do not draw a second pointer over a working native
 cursor. A drawn pointer cannot fix missing mouse events or a static stripe.
+
+### Controller and auxiliary-button checks
+
+Use a build that includes Input Settings and the controller power display;
+the published `2026.12.0-alpha.2` predates both. Repeat these checks in
+the standalone session before treating physical input as verified:
+
+- Connect a DualSense over USB, verify Cross selects, then use a mouse
+  without unplugging it. Controller hints should stay visible. Check
+  Control Center for Charging, Full or Discharging if SDL reports it.
+  Repeat over Bluetooth and disconnect all controllers to check keyboard
+  hints return. Do not force enhanced controller reports for this test.
+- A mouse auxiliary control can send a key like F14, F15 or F16 instead of
+  a mouse-button event. Capture it on the Keyboard tab when CatTree
+  identifies it as a key. Bind one to Game Options, verify it opens the
+  panel exactly once, restart to verify persistence, and reset the binding.
+- Launch and quit a game once; verify the same title is selected and
+  confirm the controller, hints and mouse still work on return.

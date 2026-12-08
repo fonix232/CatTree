@@ -51,3 +51,21 @@ The distro session uses standalone Gamescope. It neither changes the
 system’s default session nor configures autologin. No nested desktop
 starts by default. [Desktop switching notes](docs/desktop-switch.md)
 cover exploration, not shipped features.
+
+## Homescreen input
+
+Input Settings stores mappings in `$XDG_CONFIG_HOME/cattree/bindings.json`
+(or `~/.config/cattree/bindings.json`). Changes apply immediately after
+saving; reset a binding or use **Restore all defaults** for recovery. Escape
+and primary click always remain usable. Binding capture uses the selected
+device and does not also invoke the recorded action. Left stick and wheel
+remain alternate navigation controls; the setup edits buttons, not axes.
+
+The game shelf and action row share directional focus. Select opens the
+focused entry; Back restores focus to that entry. Screens do not have
+dedicated hotkeys. The last deliberately used controller supplies prompts;
+if none is present, CatTree shows keyboard controls. Nintendo-style pads default to the physical
+A for Select and B for Back, unless those controller actions are remapped.
+SDL can report estimated battery percentage and whether it is charging, full,
+or discharging. Missing data is shown as unreported, not as zero. CatTree does
+not force enhanced HID mode. These settings do not change Kyty guest controls.
